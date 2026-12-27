@@ -5,13 +5,14 @@ Total War: Arena — Open Multiplayer Launcher (SA-MP Community Edition)
 Features:
   - Imperial dark-gold high-DPI Roman interface with custom shield icon
   - Instant Russian (default) / English language switcher in header (persisted in config.json)
-  - Tab 1 (Servers): Live server browser with manual Refresh button AND configurable periodic
-    auto-refresh (default every 20s, options: Off / 10s / 15s / 20s / 30s / 60s), Add/Remove servers,
-    Web Store (`/shop`), Promo Code redeemer, 1-click PLAY with patch check + SHA-256 mod sync
-  - Tab 2 (Account & VIP): Per-server Login / Register, live Gold / Silver / Free XP / VIP display
-  - Tab 3 (Client, Language & Mods): Multi-drive Game Auto-Finder, 1-click Patch / Restore Vanilla,
-    In-Game Client Language Switcher (Russian RU / English EN + optional custom local_ru.pack import),
-    and active server `.pack` mods viewer
+  - Tab 1 (Servers):
+      * SA-MP-style sub-tabs: Favorites | Internet (Zero-Cost P2P DHT Beacon + Registry) | LAN (UDP Broadcast)
+      * Access lock column (`🔓 Open` / `🔒 Locked`) + per-server password prompt & remember
+      * Manual Refresh button + configurable periodic auto-refresh (default 20s)
+      * Add/Remove servers, 1-click Add to Favorites, Web Store (`/shop`), Promo Code, 1-click PLAY
+  - Tab 2 (Account & VIP): Per-server Login / Register (with server password enforcement), live balances & VIP
+  - Tab 3 (Client, Language & Mods): Auto-Finder, 1-click Patch / Restore Vanilla, In-Game Language Switcher
+    (Russian RU / English EN + custom local_ru.pack import), and active server `.pack` mods viewer
 """
 
 import json
@@ -30,6 +31,11 @@ if not getattr(sys, "frozen", False):
     if _ROOT not in sys.path:
         sys.path.insert(0, _ROOT)
 
+from launcher.beacon_client import (
+    DEFAULT_BEACON_MARKER,
+    discover_internet_candidates,
+    discover_lan_servers,
+)
 from launcher.game_patcher import (
     COMPANION_FILES,
     apply_client_patch,
@@ -47,9 +53,11 @@ from launcher.paths import (
     enable_high_dpi,
     get_icon_path,
     load_launcher_config,
+    load_server_passwords,
     load_servers,
     load_sessions,
     save_launcher_config,
+    save_server_passwords,
     save_servers,
     save_sessions,
 )
@@ -75,7 +83,7 @@ AUTO_REFRESH_CHOICES = (0, 10, 15, 20, 30, 60)
 
 def http_json(url: str, method: str = "GET", payload: dict | None = None, headers: dict | None = None, timeout: float = 4.0) -> tuple[int, dict]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    hdrs = {"User-Agent": "TWALauncher/3.1"}
+    hdrs = {"User-Agent": "TWALauncher/3.2"}
     if data is not None:
         hdrs["Content-Type"] = "application/json"
     if headers:
@@ -101,13 +109,14 @@ class TWALauncherApp:
         self.cfg = load_launcher_config()
         self.lang = normalize_lang(self.cfg.get("language", "ru"))
         self.game_lang = normalize_lang(self.cfg.get("game_language", "ru"))
+        self.beacon_marker = str(self.cfg.get("beacon_marker") or DEFAULT_BEACON_MARKER)
         self.auto_refresh_sec = int(self.cfg.get("auto_refresh_sec", 20))
         if self.auto_refresh_sec not in AUTO_REFRESH_CHOICES:
             self.auto_refresh_sec = 20
 
         self.root.title(self._t("app_title_launcher"))
-        self.root.geometry("1200x790")
-        self.root.minsize(1040, 690)
+        self.root.geometry("1240x800")
+        self.root.minsize(1060, 700)
         self.root.configure(bg=BG_DARK)
 
         ico = get_icon_path()
@@ -117,16 +126,23 @@ class TWALauncherApp:
             except Exception:
                 pass
 
-        self.servers = load_servers()
+        self.servers = load_servers()  # Favorites list
+        self.internet_servers: list[dict] = []  # Discovered via global P2P DHT + Registry
+        self.lan_servers: list[dict] = []  # Discovered via LAN UDP broadcast
+        self.server_subtab: str = "favorites"  # 'favorites' | 'internet' | 'lan'
+
         self.sessions = load_sessions()
+        self.server_passwords = load_server_passwords()
         self.server_meta_cache: dict[str, dict] = {}
         self.selected_key: str | None = None
         self.current_page: str = "servers"
         self.game_dir_var = tk.StringVar(value=self.cfg.get("game_dir", ""))
 
-        # Safe periodic auto-refresh state
+        # Safe periodic auto-refresh & beacon state
         self._auto_timer_id: str | None = None
         self._refresh_in_flight: int = 0
+        self._beacon_scanning: bool = False
+        self._last_dht_scan_at: float = 0.0
         self._is_launching: bool = False
         self._closed: bool = False
         self._last_refresh_ts: str = ""
@@ -140,7 +156,6 @@ class TWALauncherApp:
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        # Initial auto-detect if game_dir missing or invalid
         if not is_valid_game_dir(self.game_dir_var.get()):
             self._auto_find_game_async(silent=True)
         else:
@@ -148,7 +163,7 @@ class TWALauncherApp:
 
         self._populate_server_table()
         self._select_initial_server()
-        self._refresh_all_servers(manual=True)
+        self._refresh_active_list(manual=True)
         self._schedule_auto_refresh()
 
     def _t(self, key: str, **kwargs) -> str:
@@ -228,7 +243,6 @@ class TWALauncherApp:
         right = tk.Frame(h_in, bg=BG_PANEL)
         right.pack(side="right", pady=4)
 
-        # Launcher UI Language Toggle (RU | EN)
         lang_wrap = tk.Frame(right, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1)
         lang_wrap.pack(side="left", padx=(0, 10))
         self.btn_lang_ru = tk.Button(
@@ -242,7 +256,6 @@ class TWALauncherApp:
         )
         self.btn_lang_en.pack(side="left")
 
-        # Quick Game Language pill (clicking jumps to Client/Lang tab)
         self.glang_pill = tk.Button(
             right, command=lambda: self._switch_page("client"),
             bg=BG_CARD, fg=GOLD_LIGHT, activebackground=BG_HOVER, activeforeground="#fff",
@@ -312,9 +325,24 @@ class TWALauncherApp:
             self._refresh_mods_view()
 
     # ------------------------------------------------------------------
-    # Page 1: Server Browser (with Manual + Periodic Auto-Refresh)
+    # Page 1: SA-MP Style Server Browser (Favorites / Internet Beacon / LAN)
     # ------------------------------------------------------------------
     def _build_servers_page(self, parent: tk.Frame):
+        # Row 1: SA-MP Sub-Tabs (Favorites | Internet Beacon | LAN)
+        sub_row = tk.Frame(parent, bg=BG_DARK)
+        sub_row.pack(fill="x", pady=(0, 8))
+
+        self.subtab_btns: dict[str, tk.Button] = {}
+        for sk in ("favorites", "internet", "lan"):
+            b = tk.Button(
+                sub_row, command=lambda k=sk: self._switch_server_subtab(k),
+                bg=BG_PANEL, fg=TEXT_MUTED, activebackground=BG_HOVER, activeforeground="#fff",
+                relief="flat", font=("Segoe UI", 9, "bold"), padx=14, pady=6, cursor="hand2"
+            )
+            b.pack(side="left", padx=(0, 6))
+            self.subtab_btns[sk] = b
+
+        # Row 2: Action Toolbar
         tb = tk.Frame(parent, bg=BG_DARK)
         tb.pack(fill="x", pady=(0, 8))
 
@@ -322,16 +350,16 @@ class TWALauncherApp:
             b = tk.Button(
                 tb, command=cmd, bg=bg, fg=fg,
                 activebackground=BG_HOVER, activeforeground="#fff",
-                relief="flat", font=("Segoe UI", 10, "bold"), padx=12, pady=6, cursor="hand2"
+                relief="flat", font=("Segoe UI", 9, "bold"), padx=11, pady=6, cursor="hand2"
             )
-            b.pack(side="left", padx=(0, 8))
+            b.pack(side="left", padx=(0, 6))
             return b
 
         self.btn_add_srv = _tbtn(self._add_server_dialog, fg=GOLD_LIGHT)
+        self.btn_add_fav = _tbtn(self._add_selected_to_favorites, fg=GOLD_LIGHT, bg="#262011")
         self.btn_del_srv = _tbtn(self._delete_selected_server, fg="#e59898")
-        self.btn_refresh_srv = _tbtn(lambda: self._refresh_all_servers(manual=True), fg=TEXT_MAIN)
+        self.btn_refresh_srv = _tbtn(lambda: self._refresh_active_list(manual=True), fg=TEXT_MAIN)
 
-        # Periodic Auto-Refresh Selector
         ar_frame = tk.Frame(tb, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
         ar_frame.pack(side="left", padx=(4, 0))
         self.auto_refresh_lbl = tk.Label(ar_frame, font=("Segoe UI", 9), bg=BG_PANEL, fg=TEXT_MUTED, padx=8)
@@ -344,17 +372,16 @@ class TWALauncherApp:
         self.auto_refresh_combo.pack(side="left", padx=(0, 4), pady=3)
         self.auto_refresh_combo.bind("<<ComboboxSelected>>", self._on_auto_refresh_changed)
 
-        # Right side store & promo shortcuts
         self.btn_shop = tk.Button(
             tb, command=self._open_server_shop,
             bg="#262011", fg=GOLD_LIGHT, activebackground="#3b3118", activeforeground="#fff",
-            relief="flat", font=("Segoe UI", 10, "bold"), padx=14, pady=6, cursor="hand2"
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=13, pady=6, cursor="hand2"
         )
-        self.btn_shop.pack(side="right", padx=(8, 0))
+        self.btn_shop.pack(side="right", padx=(6, 0))
         self.btn_promo = tk.Button(
             tb, command=self._open_promo_dialog,
             bg=BG_CARD, fg=OK_GREEN, activebackground=BG_HOVER, activeforeground="#fff",
-            relief="flat", font=("Segoe UI", 10, "bold"), padx=14, pady=6, cursor="hand2"
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=13, pady=6, cursor="hand2"
         )
         self.btn_promo.pack(side="right")
 
@@ -368,20 +395,21 @@ class TWALauncherApp:
         self.srv_motd_lbl = tk.Label(i_in, font=("Segoe UI", 10), bg=BG_PANEL, fg=TEXT_MUTED, anchor="w")
         self.srv_motd_lbl.pack(fill="x", pady=(2, 0))
 
-        # Server Table
+        # Server Table (includes Access lock column!)
         tbl_wrap = tk.Frame(parent, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
         tbl_wrap.pack(fill="both", expand=True)
 
-        cols = ("status", "name", "addr", "online", "ping", "vip", "mods")
+        cols = ("status", "access", "name", "addr", "online", "ping", "vip", "mods")
         self.tree = ttk.Treeview(tbl_wrap, columns=cols, show="headings", style="TWA.Treeview", selectmode="browse")
         col_specs = [
-            ("status", 105, "center"),
-            ("name", 340, "w"),
-            ("addr", 180, "w"),
-            ("online", 95, "center"),
-            ("ping", 90, "center"),
-            ("vip", 115, "center"),
-            ("mods", 80, "center"),
+            ("status", 98, "center"),
+            ("access", 112, "center"),
+            ("name", 310, "w"),
+            ("addr", 170, "w"),
+            ("online", 90, "center"),
+            ("ping", 84, "center"),
+            ("vip", 95, "center"),
+            ("mods", 70, "center"),
         ]
         for cid, w, anc in col_specs:
             self.tree.column(cid, width=w, anchor=anc, stretch=(cid == "name"))
@@ -392,6 +420,41 @@ class TWALauncherApp:
         ysb.pack(side="right", fill="y")
         self.tree.bind("<<TreeviewSelect>>", self._on_server_selected)
         self.tree.bind("<Double-1>", lambda _e: self._on_play_clicked())
+
+        self._style_server_subtabs()
+
+    def _style_server_subtabs(self):
+        for k, b in self.subtab_btns.items():
+            if k == self.server_subtab:
+                b.config(bg="#262011", fg=GOLD_LIGHT, highlightbackground=GOLD, highlightthickness=1)
+            else:
+                b.config(bg=BG_PANEL, fg=TEXT_MUTED, highlightthickness=0)
+        # Show "Add to Favorites" on Internet/LAN, "Remove" on Favorites
+        if self.server_subtab == "favorites":
+            self.btn_add_fav.pack_forget()
+            self.btn_del_srv.pack(side="left", padx=(0, 6), after=self.btn_add_srv)
+        else:
+            self.btn_del_srv.pack_forget()
+            self.btn_add_fav.pack(side="left", padx=(0, 6), after=self.btn_add_srv)
+
+    def _switch_server_subtab(self, subtab: str):
+        self.server_subtab = subtab
+        self._style_server_subtabs()
+        self._populate_server_table()
+        self._update_selected_banner()
+        if subtab == "internet":
+            self._scan_internet_beacon(force=True)
+        elif subtab == "lan":
+            self._scan_lan_beacon()
+        else:
+            self._refresh_favorites_servers(manual=False)
+
+    def _active_server_list(self) -> list[dict]:
+        if self.server_subtab == "internet":
+            return self.internet_servers
+        if self.server_subtab == "lan":
+            return self.lan_servers
+        return self.servers
 
     # ------------------------------------------------------------------
     # Page 2: Account & VIP Balance
@@ -411,13 +474,23 @@ class TWALauncherApp:
 
         skey = f"{srv['ip']}:{srv['port']}"
         sess = self.sessions.get(skey)
+        meta = self.server_meta_cache.get(skey) or {}
+        lock_badge = f"  •  {self._t('access_locked')}" if meta.get("password_protected") else f"  •  {self._t('access_open')}"
 
         top = tk.Frame(self.acc_container, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
         top.pack(fill="x", pady=(0, 14))
+        top_in = tk.Frame(top, bg=BG_PANEL)
+        top_in.pack(fill="x", padx=16, pady=12)
         tk.Label(
-            top, text=self._t("acc_for_srv", name=srv["name"], skey=skey),
-            font=("Segoe UI", 11, "bold"), bg=BG_PANEL, fg=GOLD_LIGHT, padx=16, pady=12
-        ).pack(anchor="w")
+            top_in, text=self._t("acc_for_srv", name=srv["name"], skey=skey) + lock_badge,
+            font=("Segoe UI", 11, "bold"), bg=BG_PANEL, fg=GOLD_LIGHT
+        ).pack(side="left")
+        if meta.get("password_protected"):
+            tk.Button(
+                top_in, text=self._t("srv_pw_cleared_btn"),
+                command=lambda: self._prompt_and_verify_password(srv, force_prompt=True),
+                bg=BG_CARD, fg=WARN_AMBER, relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=4, cursor="hand2"
+            ).pack(side="right")
 
         if sess and sess.get("token"):
             card = tk.Frame(self.acc_container, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
@@ -485,7 +558,6 @@ class TWALauncherApp:
     # Page 3: Client Path, Game Language Switcher, Auto-Patcher & Mods
     # ------------------------------------------------------------------
     def _build_client_page(self, parent: tk.Frame):
-        # Card 1: Game directory + Patcher
         c1 = tk.Frame(parent, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
         c1.pack(fill="x", pady=(0, 10))
         c1_in = tk.Frame(c1, bg=BG_PANEL)
@@ -613,7 +685,6 @@ class TWALauncherApp:
         self.root.title(self._t("app_title_launcher"))
         self.hdr_sub_lbl.config(text=self._t("subtitle_launcher"))
 
-        # Language toggle highlights
         if self.lang == "ru":
             self.btn_lang_ru.config(bg=GOLD, fg="#12100a")
             self.btn_lang_en.config(bg=BG_CARD, fg=TEXT_MUTED)
@@ -621,13 +692,16 @@ class TWALauncherApp:
             self.btn_lang_ru.config(bg=BG_CARD, fg=TEXT_MUTED)
             self.btn_lang_en.config(bg=GOLD, fg="#12100a")
 
-        # Nav tabs
         self.nav_btns["servers"].config(text=self._t("nav_servers"))
         self.nav_btns["account"].config(text=self._t("nav_account"))
         self.nav_btns["client"].config(text=self._t("nav_client"))
 
-        # Servers toolbar & headers
+        self.subtab_btns["favorites"].config(text=self._t("subtab_favorites"))
+        self.subtab_btns["internet"].config(text=self._t("subtab_internet"))
+        self.subtab_btns["lan"].config(text=self._t("subtab_lan"))
+
         self.btn_add_srv.config(text=self._t("btn_add_srv"))
+        self.btn_add_fav.config(text=self._t("btn_add_fav"))
         self.btn_del_srv.config(text=self._t("btn_del_srv"))
         self.btn_refresh_srv.config(text=self._t("btn_refresh"))
         self.auto_refresh_lbl.config(text=self._t("auto_refresh_lbl"))
@@ -639,6 +713,7 @@ class TWALauncherApp:
 
         col_titles = [
             ("status", self._t("col_status"), "center"),
+            ("access", self._t("col_access"), "center"),
             ("name", self._t("col_name"), "w"),
             ("addr", self._t("col_addr"), "w"),
             ("online", self._t("col_online"), "center"),
@@ -649,7 +724,6 @@ class TWALauncherApp:
         for cid, txt, anc in col_titles:
             self.tree.heading(cid, text=txt, anchor=anc)
 
-        # Client tab
         self.cli_dir_lbl.config(text=self._t("cli_dir_title"))
         self.btn_autofind.config(text=self._t("btn_autofind"))
         self.btn_browse.config(text=self._t("btn_browse"))
@@ -696,10 +770,7 @@ class TWALauncherApp:
         else:
             self.glang_status_lbl.config(text="● " + self._t("glang_st_ru_missing"), fg=WARN_AMBER)
 
-        if loc["has_custom"]:
-            self.btn_glang_reset.config(state="normal")
-        else:
-            self.btn_glang_reset.config(state="disabled")
+        self.btn_glang_reset.config(state="normal" if loc["has_custom"] else "disabled")
 
     def _import_custom_ru_pack(self):
         gdir = self.game_dir_var.get().strip()
@@ -726,7 +797,61 @@ class TWALauncherApp:
             messagebox.showinfo(self._t("dlg_done_title"), self._t("glang_reset_ok"))
 
     # ------------------------------------------------------------------
-    # Server Browser & Periodic Auto-Refresh Logic
+    # Server Password Prompt & Verification Helpers
+    # ------------------------------------------------------------------
+    def _pw_headers(self, skey: str) -> dict[str, str]:
+        pw = self.server_passwords.get(skey, "")
+        return {"X-Server-Password": pw} if pw else {}
+
+    def _prompt_and_verify_password(self, srv: dict, force_prompt: bool = False) -> bool:
+        """
+        Ensures we have a valid saved password for a password-protected server.
+        Returns True if server is open or password verified; False if user cancelled.
+        """
+        skey = f"{srv['ip']}:{srv['port']}"
+        meta = self.server_meta_cache.get(skey) or {}
+        if not force_prompt and not meta.get("password_protected"):
+            return True
+
+        # If we already have a saved password and not forced to re-prompt, verify quickly
+        if not force_prompt and self.server_passwords.get(skey):
+            code, _ = http_json(
+                f"http://{skey}/api/server/verify_password",
+                method="POST",
+                payload={"server_password": self.server_passwords[skey]},
+                headers={"X-Server-Password": self.server_passwords[skey]},
+                timeout=3.0,
+            )
+            if code == 200:
+                return True
+            # Stale/changed password -> clear and prompt user!
+            self.server_passwords.pop(skey, None)
+            save_server_passwords(self.server_passwords)
+
+        while True:
+            entered = simpledialog.askstring(
+                self._t("srv_pw_title"),
+                self._t("srv_pw_prompt", name=srv.get("name", skey), skey=skey),
+                show="•",
+                parent=self.root,
+            )
+            if entered is None:
+                return False
+            code, _data = http_json(
+                f"http://{skey}/api/server/verify_password",
+                method="POST",
+                payload={"server_password": entered},
+                headers={"X-Server-Password": entered},
+                timeout=3.5,
+            )
+            if code == 200:
+                self.server_passwords[skey] = entered
+                save_server_passwords(self.server_passwords)
+                return True
+            messagebox.showerror(self._t("srv_pw_title"), self._t("srv_pw_wrong"))
+
+    # ------------------------------------------------------------------
+    # Server Browser, DHT/LAN Beacon & Periodic Auto-Refresh Logic
     # ------------------------------------------------------------------
     def _on_auto_refresh_changed(self, _ev=None):
         idx = self.auto_refresh_combo.current()
@@ -753,9 +878,122 @@ class TWALauncherApp:
         self._auto_timer_id = None
         if self._closed:
             return
-        if not self._is_launching and self._refresh_in_flight <= 0:
-            self._refresh_all_servers(manual=False)
+        if not self._is_launching and self._refresh_in_flight <= 0 and not self._beacon_scanning:
+            self._refresh_active_list(manual=False)
         self._schedule_auto_refresh()
+
+    def _refresh_active_list(self, manual: bool = False):
+        if self.server_subtab == "internet":
+            # On periodic auto-refresh, re-query DHT at most once per 60s; otherwise re-ping found servers
+            if manual or (time.monotonic() - self._last_dht_scan_at >= 60.0) or not self.internet_servers:
+                self._scan_internet_beacon(force=manual)
+            else:
+                self._ping_server_list(self.internet_servers, manual=False)
+        elif self.server_subtab == "lan":
+            self._scan_lan_beacon()
+        else:
+            self._refresh_favorites_servers(manual=manual)
+
+    def _scan_internet_beacon(self, force: bool = False):
+        if self._closed or self._beacon_scanning:
+            return
+        self._beacon_scanning = True
+        self._last_dht_scan_at = time.monotonic()
+        if not self._is_launching:
+            self.status_bar.config(text=self._t("beacon_scanning_inet"), fg=WARN_AMBER)
+
+        def _worker():
+            candidates = discover_internet_candidates(marker=self.beacon_marker, timeout=4.5, include_registry=True)
+            verified: list[dict] = []
+            lock = threading.Lock()
+
+            def _probe(ip: str, port: int):
+                skey = f"{ip}:{port}"
+                t0 = time.perf_counter()
+                code, data = http_json(f"http://{skey}/api/server/info", timeout=2.5)
+                ms = int((time.perf_counter() - t0) * 1000)
+                if code == 200 and isinstance(data, dict) and data.get("status") == "ok" and data.get("version"):
+                    data["_online"] = True
+                    data["_ping_ms"] = ms
+                    with lock:
+                        self.server_meta_cache[skey] = data
+                        verified.append({"name": data.get("name") or f"Server ({ip})", "ip": ip, "port": port})
+
+            threads = [threading.Thread(target=_probe, args=(ip, port), daemon=True) for ip, port in candidates[:48]]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join(timeout=3.0)
+
+            verified.sort(key=lambda s: (-(self.server_meta_cache.get(f"{s['ip']}:{s['port']}", {}).get("online_players", 0)), s["name"]))
+
+            def _done():
+                self._beacon_scanning = False
+                if self._closed:
+                    return
+                self.internet_servers = verified
+                self._last_refresh_ts = time.strftime("%H:%M:%S")
+                if self.server_subtab == "internet":
+                    self._populate_server_table()
+                    if verified and (not self.selected_key or not self.tree.exists(self.selected_key)):
+                        self.selected_key = f"{verified[0]['ip']}:{verified[0]['port']}"
+                        self.tree.selection_set(self.selected_key)
+                    self._update_selected_banner()
+                    if not self._is_launching:
+                        if verified:
+                            self.status_bar.config(text=self._t("beacon_found_inet", cnt=len(verified)), fg=OK_GREEN)
+                        else:
+                            self.status_bar.config(text=self._t("beacon_empty_inet"), fg=TEXT_MUTED)
+
+            self.root.after(0, _done)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _scan_lan_beacon(self):
+        if self._closed or self._beacon_scanning:
+            return
+        self._beacon_scanning = True
+        if not self._is_launching:
+            self.status_bar.config(text=self._t("beacon_scanning_lan"), fg=WARN_AMBER)
+
+        def _worker():
+            found = discover_lan_servers(marker=self.beacon_marker, timeout=1.0)
+            verified: list[dict] = []
+            for item in found:
+                skey = f"{item['ip']}:{item['port']}"
+                t0 = time.perf_counter()
+                code, data = http_json(f"http://{skey}/api/server/info", timeout=2.0)
+                ms = int((time.perf_counter() - t0) * 1000)
+                if code == 200 and isinstance(data, dict) and data.get("status") == "ok":
+                    data["_online"] = True
+                    data["_ping_ms"] = ms
+                    self.server_meta_cache[skey] = data
+                    verified.append({"name": data.get("name") or item["name"], "ip": item["ip"], "port": item["port"]})
+                else:
+                    self.server_meta_cache[skey] = {**item, "_online": True, "_ping_ms": ms}
+                    verified.append({"name": item["name"], "ip": item["ip"], "port": item["port"]})
+
+            def _done():
+                self._beacon_scanning = False
+                if self._closed:
+                    return
+                self.lan_servers = verified
+                self._last_refresh_ts = time.strftime("%H:%M:%S")
+                if self.server_subtab == "lan":
+                    self._populate_server_table()
+                    if verified and (not self.selected_key or not self.tree.exists(self.selected_key)):
+                        self.selected_key = f"{verified[0]['ip']}:{verified[0]['port']}"
+                        self.tree.selection_set(self.selected_key)
+                    self._update_selected_banner()
+                    if not self._is_launching:
+                        if verified:
+                            self.status_bar.config(text=self._t("beacon_found_lan", cnt=len(verified)), fg=OK_GREEN)
+                        else:
+                            self.status_bar.config(text=self._t("beacon_empty_lan"), fg=TEXT_MUTED)
+
+            self.root.after(0, _done)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _set_refreshed_status(self):
         if self._is_launching:
@@ -774,29 +1012,31 @@ class TWALauncherApp:
     def _get_selected_server(self) -> dict | None:
         if not self.selected_key:
             return None
-        for s in self.servers:
-            if f"{s['ip']}:{s['port']}" == self.selected_key:
-                return s
+        for lst in (self._active_server_list(), self.servers, self.internet_servers, self.lan_servers):
+            for s in lst:
+                if f"{s['ip']}:{s['port']}" == self.selected_key:
+                    return s
         return None
 
     def _populate_server_table(self):
         for iid in self.tree.get_children():
             self.tree.delete(iid)
-        for s in self.servers:
+        for s in self._active_server_list():
             skey = f"{s['ip']}:{s['port']}"
             meta = self.server_meta_cache.get(skey)
             if meta and meta.get("_online"):
                 st_txt = self._t("st_online")
+                acc_txt = self._t("access_locked") if meta.get("password_protected") else self._t("access_open")
                 name = meta.get("name") or s["name"]
                 online = f"{meta.get('online_players', 0)}/{meta.get('max_players', 200)}"
                 ping = self._t("ping_ms", ms=meta.get("_ping_ms", 0))
                 vip = f"x{meta.get('vip_multiplier', 1.5)}"
                 mods = str(meta.get("mods_count", 0))
             elif meta is not None:
-                st_txt, name, online, ping, vip, mods = self._t("st_offline"), s["name"], "—", "—", "—", "—"
+                st_txt, acc_txt, name, online, ping, vip, mods = self._t("st_offline"), "—", s["name"], "—", "—", "—", "—"
             else:
-                st_txt, name, online, ping, vip, mods = self._t("st_probing"), s["name"], "—", "—", "—", "—"
-            self.tree.insert("", "end", iid=skey, values=(st_txt, name, skey, online, ping, vip, mods))
+                st_txt, acc_txt, name, online, ping, vip, mods = self._t("st_probing"), "—", s["name"], "—", "—", "—", "—"
+            self.tree.insert("", "end", iid=skey, values=(st_txt, acc_txt, name, skey, online, ping, vip, mods))
 
         if self.selected_key and self.tree.exists(self.selected_key):
             self.tree.selection_set(self.selected_key)
@@ -816,8 +1056,9 @@ class TWALauncherApp:
         if not sel:
             return
         self.selected_key = sel[0]
-        self.cfg["last_server"] = self.selected_key
-        save_launcher_config(self.cfg)
+        if self.server_subtab == "favorites":
+            self.cfg["last_server"] = self.selected_key
+            save_launcher_config(self.cfg)
         self._update_selected_banner()
 
     def _update_selected_banner(self):
@@ -829,6 +1070,7 @@ class TWALauncherApp:
         skey = f"{srv['ip']}:{srv['port']}"
         meta = self.server_meta_cache.get(skey) or {}
         if meta.get("_online"):
+            lock_txt = self._t("banner_locked") if meta.get("password_protected") else self._t("banner_open")
             self.srv_title_lbl.config(
                 text=self._t(
                     "srv_banner_online",
@@ -836,7 +1078,7 @@ class TWALauncherApp:
                     skey=skey,
                     online=meta.get("online_players", 0),
                     battles=meta.get("active_battles", 0),
-                )
+                ) + f"   •   {lock_txt}"
             )
             self.srv_motd_lbl.config(text=meta.get("motd", ""))
         else:
@@ -852,14 +1094,19 @@ class TWALauncherApp:
         else:
             self.acc_pill.config(text=self._t("pill_login"), fg=TEXT_MAIN)
 
-    def _refresh_all_servers(self, manual: bool = False):
+    def _refresh_favorites_servers(self, manual: bool = False):
+        self._ping_server_list(self.servers, manual=manual)
+
+    def _ping_server_list(self, server_list: list[dict], manual: bool = False):
         if self._closed:
             return
         if manual and not self._is_launching:
             self.status_bar.config(text=self._t("status_refreshing"), fg=TEXT_MUTED)
 
-        targets = list(self.servers)
+        targets = list(server_list)
         self._refresh_in_flight = len(targets)
+        if not targets:
+            return
 
         def _ping_one(s: dict):
             skey = f"{s['ip']}:{s['port']}"
@@ -892,6 +1139,21 @@ class TWALauncherApp:
         if was_online and skey == self.selected_key and skey in self.sessions and self.sessions[skey].get("token"):
             self._refresh_account_balance(silent=True)
 
+    def _add_selected_to_favorites(self):
+        srv = self._get_selected_server()
+        if not srv:
+            messagebox.showwarning(self._t("dlg_nosrv_title"), self._t("dlg_nosrv_msg"))
+            return
+        skey = f"{srv['ip']}:{srv['port']}"
+        if any(f"{s['ip']}:{s['port']}" == skey for s in self.servers):
+            messagebox.showinfo(self._t("dlg_exists_title"), self._t("dlg_exists_msg", skey=skey))
+            return
+        meta = self.server_meta_cache.get(skey) or {}
+        name = meta.get("name") or srv["name"]
+        self.servers.append({"name": name, "ip": srv["ip"], "port": int(srv["port"])})
+        save_servers(self.servers)
+        messagebox.showinfo(self._t("fav_added_title"), self._t("fav_added_msg", name=name, skey=skey))
+
     def _add_server_dialog(self):
         raw = simpledialog.askstring(self._t("dlg_add_title"), self._t("dlg_add_prompt"), parent=self.root)
         if not raw:
@@ -909,8 +1171,10 @@ class TWALauncherApp:
         self.servers.append({"name": self._t("srv_generic", ip=ip), "ip": ip, "port": port})
         save_servers(self.servers)
         self.selected_key = skey
+        self.server_subtab = "favorites"
+        self._style_server_subtabs()
         self._populate_server_table()
-        self._refresh_all_servers(manual=True)
+        self._refresh_favorites_servers(manual=True)
 
     def _delete_selected_server(self):
         srv = self._get_selected_server()
@@ -927,7 +1191,7 @@ class TWALauncherApp:
         self._update_selected_banner()
 
     # ------------------------------------------------------------------
-    # Store, Promo Code & Auth Logic
+    # Store, Promo Code & Auth Logic (with Server Password Support)
     # ------------------------------------------------------------------
     def _open_server_shop(self):
         srv = self._get_selected_server()
@@ -999,10 +1263,21 @@ class TWALauncherApp:
         if len(u) < 3 or len(p) < 3:
             self.auth_msg.config(text=self._t("auth_short_err"), fg=ERR_RED)
             return
+
+        # Enforce server password BEFORE auth if server is locked!
+        if not self._prompt_and_verify_password(srv, force_prompt=False):
+            return
+
         self.auth_msg.config(text=self._t("auth_connecting"), fg=WARN_AMBER)
+        pw_hdrs = self._pw_headers(skey)
 
         def _work():
-            status, data = http_json(f"http://{skey}/api/auth/{mode}", method="POST", payload={"username": u, "password": p})
+            status, data = http_json(
+                f"http://{skey}/api/auth/{mode}",
+                method="POST",
+                payload={"username": u, "password": p},
+                headers=pw_hdrs,
+            )
 
             def _done():
                 if status == 200 and data.get("status") == "ok":
@@ -1017,6 +1292,13 @@ class TWALauncherApp:
                     save_sessions(self.sessions)
                     self._update_selected_banner()
                     self._render_account_page()
+                elif status == 403 and data.get("error") == "server_password_required":
+                    self.server_passwords.pop(skey, None)
+                    save_server_passwords(self.server_passwords)
+                    if self._prompt_and_verify_password(srv, force_prompt=True):
+                        self._do_auth(mode)
+                    else:
+                        self.auth_msg.config(text=self._t("srv_pw_wrong"), fg=ERR_RED)
                 else:
                     self.auth_msg.config(text=data.get("message") or self._t("auth_failed"), fg=ERR_RED)
 
@@ -1225,8 +1507,12 @@ class TWALauncherApp:
             else:
                 return
 
-        # 2. Verify account login for selected server
+        # 2. Enforce Server Access Password if locked
         skey = f"{srv['ip']}:{srv['port']}"
+        if not self._prompt_and_verify_password(srv, force_prompt=False):
+            return
+
+        # 3. Verify account login for selected server
         sess = self.sessions.get(skey)
         if not sess or not sess.get("token"):
             messagebox.showinfo(self._t("dlg_auth_title"), self._t("dlg_auth_msg", name=srv["name"]))
@@ -1236,6 +1522,7 @@ class TWALauncherApp:
         self._is_launching = True
         self.play_btn.config(state="disabled", text=self._t("btn_connecting"))
         self.status_bar.config(text=self._t("status_connecting", skey=skey), fg=WARN_AMBER)
+        pw_hdrs = self._pw_headers(skey)
 
         def _launch_worker():
             try:
@@ -1243,8 +1530,21 @@ class TWALauncherApp:
                     f"http://{skey}/api/server/set_active_player",
                     method="POST",
                     payload={"token": sess["token"]},
+                    headers=pw_hdrs,
                     timeout=4.0,
                 )
+                if code == 403 and res.get("error") == "server_password_required":
+                    def _ask_pw():
+                        self._is_launching = False
+                        self.play_btn.config(state="normal", text=self._t("btn_play"))
+                        self.server_passwords.pop(skey, None)
+                        save_server_passwords(self.server_passwords)
+                        if self._prompt_and_verify_password(srv, force_prompt=True):
+                            self._on_play_clicked()
+
+                    self.root.after(0, _ask_pw)
+                    return
+
                 if code == 401:
                     def _reauth():
                         self._is_launching = False

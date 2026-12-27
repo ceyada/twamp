@@ -44,6 +44,10 @@
   "mods_enabled": true,
   "mods_dir": "mods",
   "client_lua_enabled": false,
+  "server_password": "",
+  "beacon_enabled": true,
+  "beacon_marker": "twamp-server-beacon-v1",
+  "lan_beacon_port": 55566,
   "maps_pool": {
     "disabled_maps": [],
     "default_map": "rubicon_territory"
@@ -77,6 +81,8 @@
 | `vip_reward_multiplier` | Множитель наград за бой для VIP-аккаунтов (`1.5` = +50%, `2.0` = x2). |
 | `mods_enabled` / `mods_dir` | Включение раздачи `.pack` модов из папки `server/mods/`. |
 | `client_lua_enabled` | Публикация кастомного клиентского UI-скрипта `server/mods/client_twa_mod.lua` игрокам через лаунчер. |
+| `server_password` | Опциональный пароль входа на сервер (пусто = открытый сервер `🔓`, непусто = закрытый `🔒`, проверяется на сервере при регистрации, входе и запуске игры; также `TWA_SERVER_PASSWORD`). |
+| `beacon_enabled` / `beacon_marker` / `lan_beacon_port` | Бесплатный автоматический P2P DHT-маяк (BitTorrent Mainline DHT BEP-5, без центрального сервера) + локальный UDP-маяк (`55566`) для мгновенного обнаружения серверов в лаунчере на вкладках «Интернет (Маяк)» и «LAN». |
 | `maps_pool` | Список отключённых карт (`disabled_maps`) и карта по умолчанию для Приватного лобби (`default_map`) — применяется на лету к `maps.json`. |
 
 ---

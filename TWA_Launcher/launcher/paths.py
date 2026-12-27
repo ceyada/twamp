@@ -103,6 +103,7 @@ def load_launcher_config() -> dict[str, Any]:
         "language": "ru",
         "game_language": "ru",
         "auto_refresh_sec": 20,
+        "beacon_marker": "twamp-server-beacon-v1",
     }
     loaded = _json_load(path, {})
     if isinstance(loaded, dict):
@@ -149,3 +150,14 @@ def load_sessions() -> dict[str, dict[str, Any]]:
 def save_sessions(sessions: dict[str, dict[str, Any]]) -> None:
     path = os.path.join(get_user_config_dir(), "sessions.json")
     _json_save(path, sessions)
+
+
+def load_server_passwords() -> dict[str, str]:
+    path = os.path.join(get_user_config_dir(), "server_passwords.json")
+    data = _json_load(path, {})
+    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def save_server_passwords(pw_map: dict[str, str]) -> None:
+    path = os.path.join(get_user_config_dir(), "server_passwords.json")
+    _json_save(path, pw_map)

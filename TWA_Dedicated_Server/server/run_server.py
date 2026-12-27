@@ -23,6 +23,7 @@ if BASE_DIR not in sys.path:
 
 from aiohttp import web
 from server.app import create_app
+from server.beacon_service import BeaconService
 from server.config import CATALOG_META_PATH, detect_lan_ip, load_server_config
 from server.relay_server import BattleRelayServer
 from server.voice_server import VoiceRelayServer
@@ -80,6 +81,7 @@ async def run_dedicated_server():
     udp_port = int(cfg.get("ping_udp_port", 55563))
     relay_port = int(cfg.get("relay_tcp_port", 55564))
     voice_port = int(cfg.get("voice_udp_port", 55565))
+    lan_beacon_port = int(cfg.get("lan_beacon_port", 55566))
     tick_ms = int(cfg.get("tick_interval_ms", 100))
 
     xmpp = DualXmppServer(bind_host=bind_host, port=xmpp_port)
@@ -90,7 +92,13 @@ async def run_dedicated_server():
         tick_interval_ms=tick_ms,
     )
     voice = VoiceRelayServer(bind_host=bind_host, udp_port=voice_port)
-    app = create_app(xmpp_server=xmpp, relay_server=relay, voice_server=voice)
+    beacon = BeaconService(
+        bind_host=bind_host,
+        http_port=http_port,
+        lan_port=lan_beacon_port,
+        xmpp_server=xmpp,
+    )
+    app = create_app(xmpp_server=xmpp, relay_server=relay, voice_server=voice, beacon_service=beacon)
 
     await xmpp.start()
     await relay.start()
@@ -101,6 +109,7 @@ async def run_dedicated_server():
     await runner.setup()
     site = web.TCPSite(runner, bind_host, http_port)
     await site.start()
+    await beacon.start()
 
     lan_ip = detect_lan_ip()
     pub_cfg = str(cfg.get("public_host", "auto")).strip()
@@ -121,6 +130,12 @@ async def run_dedicated_server():
     print(f"    * Region Ping Echo     : UDP {bind_host}:{relay.udp_port}", flush=True)
     print(f"    * Lockstep Battle Relay: TCP {bind_host}:{relay.tcp_port}", flush=True)
     print(f"    * Built-in Voice Chat  : UDP {bind_host}:{voice.udp_port}", flush=True)
+    print(f"    * LAN / Radmin Beacon  : UDP {bind_host}:{beacon.lan_port} ({'ON' if beacon.lan_active else 'OFF'})", flush=True)
+    b_en = bool(cfg.get("beacon_enabled", True))
+    b_mk = str(cfg.get("beacon_marker") or "twamp-server-beacon-v1")
+    pw_st = "PASSWORD PROTECTED (LOCKED)" if str(cfg.get("server_password") or "") else "OPEN (PUBLIC)"
+    print(f"    * Internet P2P Beacon  : {'ENABLED' if b_en else 'DISABLED'} (DHT marker: {b_mk})", flush=True)
+    print(f"  Server Access Mode       : {pw_st}", flush=True)
     if str(mcfg.get("admin_api_key", "")).startswith("CHANGE_ME"):
         print("  [!] SECURITY NOTICE: Change monetization.admin_api_key & webhook_secret", flush=True)
         print("      in server/server_config.json before exposing to the public internet!", flush=True)
@@ -144,6 +159,7 @@ async def run_dedicated_server():
         pass
     finally:
         log.info("Shutting down Dedicated Server cleanly...")
+        await beacon.stop()
         await app["matchmaker"].stop()
         await voice.stop()
         await relay.stop()

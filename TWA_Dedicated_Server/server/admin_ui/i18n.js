@@ -247,6 +247,15 @@
     'Lockstep Tick (мс)': 'Lockstep Tick (ms)',
     'Валюта магазина': 'Store Currency',
     'Внешняя ссылка оплаты': 'External Checkout URL',
+    'Пароль сервера (пусто = открытый)': 'Server Password (blank = open)',
+    'Оставьте пустым для открытого входа': 'Leave empty for public access',
+    'Маркер Интернет-маяка (DHT)': 'Internet Beacon Marker (DHT)',
+    'Интернет-маяк P2P DHT включён': 'Internet P2P DHT Beacon enabled',
+    'Режим доступа': 'Access Mode',
+    '🔒 Защищён паролем': '🔒 Password Protected',
+    '🔓 Открытый (публичный)': '🔓 Open (Public)',
+    'Интернет-маяк P2P DHT': 'Internet P2P DHT Beacon',
+    'Выключен': 'Disabled',
     'Экспертный JSON-редактор': 'Expert JSON Editor',
     'Сохранить JSON': 'Save JSON',
 
@@ -471,6 +480,8 @@
     [/^Удалить плагин (.+)\.py\?$/, 'Delete plugin $1.py?'],
     [/^Выбран файл: (.+) \((.+)\)$/, 'Selected file: $1 ($2)'],
     [/^(.+) • Файлов: (\d+) • Размер: (.+)$/, '$1 • Files: $2 • Size: $3'],
+    [/^Вкл \((\d+) DHT узлов • LAN: ВКЛ\)$/, 'On ($1 DHT nodes • LAN: ON)'],
+    [/^Вкл \((\d+) DHT узлов • LAN: выкл\)$/, 'On ($1 DHT nodes • LAN: off)'],
   ];
 
   const origText = new WeakMap();

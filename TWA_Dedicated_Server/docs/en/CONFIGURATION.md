@@ -17,7 +17,7 @@ Key sections:
   - `starter_economy`: `silver_cents`, `gold_cents`, `free_xp_cents` (note: in-game values × `100`, e.g. `25000000` = `250,000` Silver), `vip_days`.
   - `vip_reward_multiplier`: `1.5` (+50% Silver & XP with active VIP).
   - `battle_rewards`: Win/Loss rewards for Silver, Unit XP, Commander XP, and Free XP (in `*_cents`).
-- **Mods & Client Lua:** `mods_enabled` (`true`), `mods_dir` (`"mods"`), `client_lua_enabled` (`false`).
+- **Mods, Beacon & Access Control:** `mods_enabled` (`true`), `mods_dir` (`"mods"`), `client_lua_enabled` (`false`), `server_password` (`""` = public/open; non-empty = password-protected `🔒` server), `beacon_enabled` (`true` = auto-announce on global BitTorrent Mainline DHT), `beacon_marker` (`"twamp-server-beacon-v1"`), `lan_beacon_port` (`55566`).
 - **Monetization & Admin Security:**
   - `monetization.admin_panel_enabled` (`true`)
   - `monetization.admin_api_key` — **MUST** be changed from `CHANGE_ME_*` before public deployment!
@@ -33,7 +33,9 @@ Key sections:
 | `TWA_REGION` | `region` |
 | `TWA_BIND_HOST` | `bind_host` |
 | `TWA_PUBLIC_HOST` | `public_host` |
-| `TWA_HTTP_PORT`, `TWA_XMPP_PORT`, `TWA_UDP_PORT`, `TWA_RELAY_PORT`, `TWA_VOICE_PORT` | Network ports |
+| `TWA_HTTP_PORT`, `TWA_XMPP_PORT`, `TWA_UDP_PORT`, `TWA_RELAY_PORT`, `TWA_VOICE_PORT`, `TWA_LAN_BEACON_PORT` | Network ports |
+| `TWA_SERVER_PASSWORD` | `server_password` (blank = open server) |
+| `TWA_BEACON_ENABLED`, `TWA_BEACON_MARKER` | `beacon_enabled`, `beacon_marker` |
 | `TWA_ADMIN_KEY` | `monetization.admin_api_key` |
 | `TWA_WEBHOOK_SECRET` | `monetization.webhook_secret` |
 | `TWA_CHECKOUT_URL` | `monetization.external_checkout_url` |

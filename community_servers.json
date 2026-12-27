@@ -1,0 +1,4 @@
+{
+  "_comment": "Optional public community server seed list for TWA Launcher (fallback alongside automatic P2P Mainline DHT Beacon). Submit a Pull Request to list your permanent public server here.",
+  "servers": []
+}

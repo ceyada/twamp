@@ -179,6 +179,7 @@ async def handle_admin2_dashboard(request: web.Request) -> web.Response:
             )
 
     voice_rooms = len(getattr(voice, "rooms", {})) if voice else 0
+    beacon = request.app.get("beacon")
     summary = db_mod.db.get_monetization_summary()
     mods_all = list_server_mods(include_disabled=True)
     plugins_all = plugin_manager.list_plugins()
@@ -190,6 +191,13 @@ async def handle_admin2_dashboard(request: web.Request) -> web.Response:
             "server_name": cfg.get("server_name", "Total War: Arena Server"),
             "motd": cfg.get("motd", ""),
             "region": cfg.get("region", "global"),
+            "password_protected": bool(str(cfg.get("server_password") or "")),
+            "beacon": beacon.get_status() if beacon else {
+                "enabled": bool(cfg.get("beacon_enabled", True)),
+                "marker": str(cfg.get("beacon_marker") or "twamp-server-beacon-v1"),
+                "announced_nodes": 0,
+                "lan_active": False,
+            },
             "uptime_sec": int(time.time() - SERVER_START_TIME),
             "online_count": len(online_list),
             "online_players": online_list,

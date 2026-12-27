@@ -124,7 +124,7 @@ async def main():
             async with http.get(f"{base}/twa-game-data.local/packages.json") as r:
                 pkgs = await r.json()
                 assert len(pkgs) >= 5
-            print("[OK 1/9] Game Data S3 & Shop Runtime Overlay")
+            print("[OK 1/10] Game Data S3 & Shop Runtime Overlay")
 
             # 2. Register + Profile + VIP Purchase + Missions
             async with http.post(f"{base}/api/auth/register", json={"username": "SelfTest1", "password": "pw1"}) as r:
@@ -144,7 +144,7 @@ async def main():
             async with http.post(f"{base}/v3/missions", json={"headers": {"user_id": "10001", "key": tok1}}) as r:
                 ms = await r.json()
                 assert len(ms["new_state"]["active"]) == 4
-            print("[OK 2/9] Accounts, VIP (+1d = 1440m), Profile & Daily Missions")
+            print("[OK 2/10] Accounts, VIP (+1d = 1440m), Profile & Daily Missions")
 
             # 3. XMPP + Custom Battle + PvP Matchmaking
             n1_r, n1_w = await xmpp_bind(xmpp_port, "10001", tok1, "twa_notifications")
@@ -158,7 +158,7 @@ async def main():
             async with http.post(f"{base}/check", json={"headers": {"key": tok1}}) as r:
                 chk = await r.json()
                 assert chk["status"] == "battle_ready"
-            print("[OK 3/9] Dual XMPP & 2-Player PvP Matchmaking")
+            print("[OK 3/10] Dual XMPP & 2-Player PvP Matchmaking")
 
             # 4. CAReconn01 Battle Relay Handshake
             rr, rw = await asyncio.open_connection("127.0.0.1", relay.tcp_port)
@@ -170,7 +170,7 @@ async def main():
             rw.close()
             n1_w.close()
             n2_w.close()
-            print("[OK 4/9] TCP CAReconn01 Lockstep Battle Relay")
+            print("[OK 4/10] TCP CAReconn01 Lockstep Battle Relay")
 
             # 5. Monetization, Admin API, Promo Codes & HMAC Webhook
             mcfg = load_server_config().get("monetization") or {}
@@ -192,7 +192,7 @@ async def main():
             sig = hmac.new(wh_s.encode(), pl, hashlib.sha256).hexdigest()
             async with http.post(f"{base}/api/webhooks/donate", data=pl, headers={"Content-Type": "application/json", "X-Webhook-Signature": sig}) as r:
                 assert r.status == 200 and (await r.json())["granted"]["gold"] == 1000
-            print("[OK 5/9] Web Store, Admin Panel, Promo Codes & HMAC Webhooks")
+            print("[OK 5/10] Web Store, Admin Panel, Promo Codes & HMAC Webhooks")
 
             # 6. XMPP vjud. Player Search + Bidirectional Friend Roster + MUC + 2-Client UDP Voice Relay!
             c1_r, c1_w = await xmpp_bind(xmpp_port, "10001", tok1, "chat")
@@ -260,7 +260,7 @@ async def main():
             vt2.close()
             c1_w.close()
             c2_w.close()
-            print("[OK 6/9] XMPP vjud. Friend Search, Bidirectional Roster & 2-Client UDP Voice Relay")
+            print("[OK 6/10] XMPP vjud. Friend Search, Bidirectional Roster & 2-Client UDP Voice Relay")
 
             # 7. Hangar Progression, Squad REPLACE (10-event batch), Equipment, Commander Switch,
             #    Portraits, Unit Dyes, Consumables, Ability Reset & S3 `user-storage`/`carpg-replays`!
@@ -372,7 +372,7 @@ async def main():
                     and l["purchase_option"] == "convert_unit_xp_cents_to_free_xp_cents_gold"
                     for l in child_links
                 ), "Missing XP conversion parent->child PO link in mappings.json!"
-            print("[OK 7/9] Squad REPLACE, Equipment, Caesar Switch, Portraits, Dyes, Consumables & Authentic Prices")
+            print("[OK 7/10] Squad REPLACE, Equipment, Caesar Switch, Portraits, Dyes, Consumables & Authentic Prices")
 
             # 8. Commander Tier I->III paired `/event/` deltas (burn_effect unlock!), Ability Upgrade & Reset,
             #    Unit Tier I->IV progression (`convert_free_xp_cents_to_unit_xp_cents`), XP Conversion (25+1->25),
@@ -486,7 +486,7 @@ async def main():
                 # -20 Gold (2000c) for 500 Unit XP -> Free XP, plus -10 Gold (1000c) for Silver = -3000 gold_cents!
                 assert gold_before - gold_after == 3000, f"Expected -3000 gold_cents, got -{gold_before - gold_after}"
                 assert fxp_after - fxp_before == 50000, f"Expected +50000 free_xp_cents, got +{fxp_after - fxp_before}"
-            print("[OK 8/9] Tier I-V Commander Paired Deltas, Ability Reset, Tier I-III Units, XP Conversion (25:1) & Backgrounds")
+            print("[OK 8/10] Tier I-V Commander Paired Deltas, Ability Reset, Tier I-III Units, XP Conversion (25:1) & Backgrounds")
 
             # 9. Admin Control Center v2 (`/admin2` & `/api/admin2/*`):
             #    Account Create/Edit/Level/Resources(+/-)/Commanders/Units/Ban/Unban/Delete,
@@ -629,8 +629,83 @@ async def main():
             async with http.get(f"{base}/api/admin2/backup/db", headers=adm_h) as r:
                 bak_bytes = await r.read()
                 assert r.status == 200 and bak_bytes.startswith(b"SQLite format 3\x00")
-            print("[OK 9/9] Master Control Center v2 (/admin2): Accounts, Ban/Delete, PFH5 Mods, Python Plugins & DB Backup")
-            print("\nALL 9 STANDALONE SERVER SELF-CHECKS PASSED!")
+            print("[OK 9/10] Master Control Center v2 (/admin2): Accounts, Ban/Delete, PFH5 Mods, Python Plugins & DB Backup")
+
+            # ------------------------------------------------------------------
+            # 10. Password-Protected Server Access + LAN UDP Discovery Beacon
+            # ------------------------------------------------------------------
+            import socket
+            from server.beacon_service import BeaconService
+
+            # 10a. Open server by default
+            os.environ["TWA_SERVER_PASSWORD"] = ""
+            async with http.get(f"{base}/api/server/info") as r:
+                si_open = await r.json()
+                assert r.status == 200 and si_open["password_protected"] is False
+
+            # 10b. Enable server password dynamically & verify enforcement on all entry endpoints
+            os.environ["TWA_SERVER_PASSWORD"] = "gladiator_secret_2026"
+            try:
+                async with http.get(f"{base}/api/server/info") as r:
+                    si_lock = await r.json()
+                    assert r.status == 200 and si_lock["password_protected"] is True
+                    assert "gladiator_secret_2026" not in json.dumps(si_lock)
+
+                async with http.post(f"{base}/api/server/verify_password", json={"server_password": "wrong"}) as r:
+                    assert r.status == 403
+                async with http.post(f"{base}/api/server/verify_password", headers={"X-Server-Password": "gladiator_secret_2026"}) as r:
+                    assert r.status == 200 and (await r.json())["password_protected"] is True
+
+                async with http.post(f"{base}/api/auth/register", json={"username": "LockedUser", "password": "pw123"}) as r:
+                    assert r.status == 403 and (await r.json()).get("error") == "server_password_required"
+                async with http.post(
+                    f"{base}/api/auth/register",
+                    headers={"X-Server-Password": "gladiator_secret_2026"},
+                    json={"username": "LockedUser", "password": "pw123"},
+                ) as r:
+                    lu = await r.json()
+                    assert r.status == 200 and lu["status"] == "ok"
+                    lu_tok = lu["session_token"]
+
+                async with http.post(f"{base}/api/auth/login", json={"username": "LockedUser", "password": "pw123"}) as r:
+                    assert r.status == 403
+                async with http.post(
+                    f"{base}/api/auth/login",
+                    headers={"X-Server-Password": "gladiator_secret_2026"},
+                    json={"username": "LockedUser", "password": "pw123"},
+                ) as r:
+                    assert r.status == 200
+
+                async with http.post(f"{base}/api/server/set_active_player", json={"token": lu_tok}) as r:
+                    assert r.status == 403
+                async with http.post(
+                    f"{base}/api/server/set_active_player",
+                    headers={"X-Server-Password": "gladiator_secret_2026"},
+                    json={"token": lu_tok},
+                ) as r:
+                    assert r.status == 200
+
+                # 10c. LAN UDP Discovery Beacon responder reflects live locked status
+                os.environ["TWA_BEACON_ENABLED"] = "false"  # skip external DHT during offline unit self-check
+                beacon = BeaconService(bind_host="127.0.0.1", http_port=http_port, lan_port=0, xmpp_server=xmpp)
+                await beacon.start()
+                try:
+                    lan_port_actual = beacon._lan_transport.get_extra_info("sockname")[1]
+                    probe_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    probe_sock.settimeout(2.0)
+                    probe_sock.sendto(b"TWAMP_DISCOVER_V1|twamp-server-beacon-v1", ("127.0.0.1", lan_port_actual))
+                    raw_b, _ = await asyncio.to_thread(probe_sock.recvfrom, 4096)
+                    probe_sock.close()
+                    b_info = json.loads(raw_b.decode("utf-8"))
+                    assert b_info["magic"] == "TWAMP_BEACON_V1" and b_info["password_protected"] is True
+                finally:
+                    await beacon.stop()
+                    os.environ.pop("TWA_BEACON_ENABLED", None)
+            finally:
+                os.environ.pop("TWA_SERVER_PASSWORD", None)
+
+            print("[OK 10/10] Password-Protected Server Access (403/200 Enforcement) & LAN UDP Discovery Beacon")
+            print("\nALL 10 STANDALONE SERVER SELF-CHECKS PASSED!")
     finally:
         await app["matchmaker"].stop()
         await voice.stop()

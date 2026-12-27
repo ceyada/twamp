@@ -11,6 +11,7 @@ services:
       - "55563:55563/udp"  # Region Ping Echo
       - "55564:55564/tcp"  # Lockstep Battle Relay (CAReconn01)
       - "55565:55565/udp"  # Built-in Voice Chat Relay (TWAV)
+      - "55566:55566/udp"  # LAN / Radmin UDP Discovery Beacon
     env_file:
       - path: .env
         required: false
@@ -20,6 +21,8 @@ services:
       - TWA_SERVER_NAME=${TWA_SERVER_NAME:-Total War Arena Dedicated Server}
       - TWA_ADMIN_KEY=${TWA_ADMIN_KEY:-CHANGE_ME_ADMIN_SECRET_KEY}
       - TWA_WEBHOOK_SECRET=${TWA_WEBHOOK_SECRET:-CHANGE_ME_WEBHOOK_HMAC_SECRET}
+      - TWA_SERVER_PASSWORD=${TWA_SERVER_PASSWORD:-}
+      - TWA_BEACON_ENABLED=${TWA_BEACON_ENABLED:-true}
     volumes:
       - twa_persist:/app/persist
       - ../server/mods:/app/server/mods

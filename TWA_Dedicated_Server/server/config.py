@@ -44,6 +44,10 @@ DEFAULT_CONFIG = {
     "mods_enabled": True,
     "mods_dir": "mods",
     "client_lua_enabled": False,
+    "server_password": "",
+    "beacon_enabled": True,
+    "beacon_marker": "twamp-server-beacon-v1",
+    "lan_beacon_port": 55566,
     "monetization": {
         "admin_panel_enabled": True,
         "admin_api_key": "CHANGE_ME_ADMIN_SECRET_KEY",
@@ -89,10 +93,17 @@ def load_server_config() -> dict:
         "TWA_REGION": "region",
         "TWA_BIND_HOST": "bind_host",
         "TWA_PUBLIC_HOST": "public_host",
+        "TWA_SERVER_PASSWORD": "server_password",
+        "TWA_BEACON_MARKER": "beacon_marker",
     }
     for ek, ck in env_str.items():
-        if os.environ.get(ek):
+        if ek in os.environ and os.environ.get(ek) is not None and (ek == "TWA_SERVER_PASSWORD" or os.environ.get(ek)):
             cfg[ck] = os.environ[ek]
+
+    if os.environ.get("TWA_BEACON_ENABLED", "").strip().lower() in ("0", "false", "no", "off"):
+        cfg["beacon_enabled"] = False
+    elif os.environ.get("TWA_BEACON_ENABLED", "").strip().lower() in ("1", "true", "yes", "on"):
+        cfg["beacon_enabled"] = True
 
     env_int = {
         "TWA_HTTP_PORT": "http_port",
@@ -100,6 +111,7 @@ def load_server_config() -> dict:
         "TWA_UDP_PORT": "ping_udp_port",
         "TWA_RELAY_PORT": "relay_tcp_port",
         "TWA_VOICE_PORT": "voice_udp_port",
+        "TWA_LAN_BEACON_PORT": "lan_beacon_port",
     }
     for ek, ck in env_int.items():
         if os.environ.get(ek, "").isdigit():

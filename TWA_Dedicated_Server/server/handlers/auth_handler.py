@@ -5,6 +5,7 @@ Authentication, Session Resolution, Launcher API & `twa_mod` Status Handler
 Strictly NO currency modification / cheat endpoints exist here.
 """
 
+import hmac
 import json
 import time
 from typing import Any
@@ -130,10 +131,55 @@ def resolve_request_user(request: web.Request, body: dict[str, Any] | None = Non
 
 
 # ------------------------------------------------------------------
+# Server Access Password Check (Open vs Password-Protected Server)
+# ------------------------------------------------------------------
+def check_server_password(request: web.Request, body: dict[str, Any] | None = None) -> web.Response | None:
+    """
+    If `server_password` is configured (non-empty) in `server_config.json`, enforces that
+    the caller provides the matching password via `X-Server-Password` header or JSON `server_password`.
+    """
+    cfg = load_server_config()
+    expected = str(cfg.get("server_password") or "")
+    if not expected:
+        return None
+    supplied = (request.headers.get("X-Server-Password") or "").strip()
+    if not supplied and isinstance(body, dict):
+        supplied = str(body.get("server_password") or "").strip()
+    if not supplied or not hmac.compare_digest(supplied, expected):
+        return web.json_response(
+            {
+                "status": "error",
+                "error": "server_password_required",
+                "password_protected": True,
+                "message": "Требуется правильный пароль сервера / Invalid or missing server password.",
+            },
+            status=403,
+        )
+    return None
+
+
+async def handle_api_verify_password(request: web.Request) -> web.Response:
+    body = await read_json_body(request)
+    err = check_server_password(request, body)
+    if err is not None:
+        return err
+    cfg = load_server_config()
+    return web.json_response(
+        {
+            "status": "ok",
+            "password_protected": bool(str(cfg.get("server_password") or "")),
+        }
+    )
+
+
+# ------------------------------------------------------------------
 # SA-MP Launcher REST Endpoints (Auth & Server Browser Info)
 # ------------------------------------------------------------------
 async def handle_api_register(request: web.Request) -> web.Response:
     body = await read_json_body(request)
+    pw_err = check_server_password(request, body)
+    if pw_err is not None:
+        return pw_err
     username = str(body.get("username") or "").strip()
     password = str(body.get("password") or "").strip()
     try:
@@ -164,6 +210,9 @@ async def handle_api_register(request: web.Request) -> web.Response:
 
 async def handle_api_login(request: web.Request) -> web.Response:
     body = await read_json_body(request)
+    pw_err = check_server_password(request, body)
+    if pw_err is not None:
+        return pw_err
     username = str(body.get("username") or "").strip()
     password = str(body.get("password") or "").strip()
     try:
@@ -218,6 +267,9 @@ async def handle_api_account_me(request: web.Request) -> web.Response:
 
 async def handle_api_set_active_player(request: web.Request) -> web.Response:
     body = await read_json_body(request)
+    pw_err = check_server_password(request, body)
+    if pw_err is not None:
+        return pw_err
     token = str(body.get("token") or body.get("auth_token") or "").strip()
     resolved = db.resolve_token(token) if token else None
     if not resolved:
@@ -265,6 +317,8 @@ async def handle_api_server_info(request: web.Request) -> web.Response:
     meta = get_catalog_meta()
     factions = sorted({c["faction"] for c in meta.get("commanders", {}).values()})
     mods = list_server_mods()
+    beacon = request.app.get("beacon")
+    pw_protected = bool(str(cfg.get("server_password") or ""))
     return web.json_response(
         {
             "status": "ok",
@@ -273,6 +327,10 @@ async def handle_api_server_info(request: web.Request) -> web.Response:
             "version": "35732",
             "region": cfg.get("region", "global"),
             "mode": "PvP / PvE / Custom",
+            "password_protected": pw_protected,
+            "beacon_enabled": bool(cfg.get("beacon_enabled", True)),
+            "beacon_marker": str(cfg.get("beacon_marker") or "twamp-server-beacon-v1"),
+            "beacon": beacon.get_status() if beacon else None,
             "online_players": counts["online_players"],
             "queued_players": counts["queue"]["players"],
             "active_battles": len(counts["active_battles"]),
@@ -289,6 +347,7 @@ async def handle_api_server_info(request: web.Request) -> web.Response:
                 "ping_udp": int(getattr(request.app.get("relay"), "udp_port", cfg.get("ping_udp_port", 55563))),
                 "relay_tcp": int(getattr(request.app.get("relay"), "tcp_port", cfg.get("relay_tcp_port", 55564))),
                 "voice_udp": int(getattr(request.app.get("voice"), "udp_port", cfg.get("voice_udp_port", 55565))),
+                "lan_beacon_udp": int(getattr(beacon, "lan_port", cfg.get("lan_beacon_port", 55566))),
             },
         }
     )

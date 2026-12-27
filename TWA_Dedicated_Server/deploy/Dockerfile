@@ -13,7 +13,7 @@ RUN pip install --no-cache-dir -r /app/requirements.txt
 COPY server /app/server
 RUN mkdir -p /app/persist /app/server/mods
 
-EXPOSE 8000/tcp 5222/tcp 55563/udp 55564/tcp 55565/udp
+EXPOSE 8000/tcp 5222/tcp 55563/udp 55564/tcp 55565/udp 55566/udp
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthcheck', timeout=3)" || exit 1

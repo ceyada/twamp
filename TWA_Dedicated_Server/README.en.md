@@ -17,6 +17,8 @@ All 5 real-time services run inside a single Python `asyncio` process (`server/r
 | Region Ping Echo | `UDP 55563` | In-game ping measurement |
 | Lockstep Battle Relay | `TCP 55564` | `CAReconn01` multiplayer battle synchronization |
 | Built-in Voice Chat Relay | `UDP 55565` | Party & Battle voice channels (NetEase-free) |
+| LAN / Radmin UDP Beacon | `UDP 55566` | Instant local / VPN server discovery (`TWAMP_DISCOVER_V1`) |
+| Global P2P Internet Beacon | `UDP` (ephemeral) | Zero-cost automatic discovery on BitTorrent Mainline DHT (BEP-5) |
 
 ---
 
@@ -63,7 +65,7 @@ Every web UI defaults to Russian and includes a **`RU | EN`** toggle in the top 
 
 ---
 
-## Self-Check Suite (9/9)
+## Self-Check Suite (10/10)
 
 Verify the entire server stack on an isolated temporary database:
 ```bash

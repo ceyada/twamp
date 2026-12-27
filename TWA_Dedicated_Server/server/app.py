@@ -15,6 +15,7 @@ from server.handlers.auth_handler import (
     handle_api_register,
     handle_api_server_info,
     handle_api_set_active_player,
+    handle_api_verify_password,
     handle_game_auth,
     handle_netease_id_lookup,
     handle_queue_modes_rpc,
@@ -329,7 +330,7 @@ async def handle_catch_all(request: web.Request) -> web.Response:
     )
 
 
-def create_app(xmpp_server=None, relay_server=None, voice_server=None) -> web.Application:
+def create_app(xmpp_server=None, relay_server=None, voice_server=None, beacon_service=None) -> web.Application:
     app = web.Application(middlewares=[logging_and_cors_middleware], client_max_size=256 * 1024 * 1024)
     if xmpp_server is not None:
         app["xmpp"] = xmpp_server
@@ -337,6 +338,8 @@ def create_app(xmpp_server=None, relay_server=None, voice_server=None) -> web.Ap
         app["relay"] = relay_server
     if voice_server is not None:
         app["voice"] = voice_server
+    if beacon_service is not None:
+        app["beacon"] = beacon_service
 
     app["matchmaker"] = MatchmakingAndPartyManager(app)
     app["custom_battles"] = CustomBattleManager(app)
@@ -375,6 +378,7 @@ def create_app(xmpp_server=None, relay_server=None, voice_server=None) -> web.Ap
     r.add_post("/api/auth/login", handle_api_login)
     r.add_get("/api/account/me", handle_api_account_me)
     r.add_post("/api/server/set_active_player", handle_api_set_active_player)
+    r.add_post("/api/server/verify_password", handle_api_verify_password)
     r.add_get("/api/server/info", handle_api_server_info)
     r.add_get("/api/server/status", handle_api_server_info)
     r.add_get("/api/mods/manifest", handle_mods_manifest)

@@ -1167,6 +1167,9 @@
     $('cfgWebhook').value = m.webhook_secret || '';
     $('cfgFkId').value = m.freekassa_merchant_id || '';
     $('cfgFkSec').value = m.freekassa_secret2 || '';
+    $('cfgSrvPass').value = c.server_password || '';
+    $('cfgBeaconMarker').value = c.beacon_marker || 'twamp-server-beacon-v1';
+    $('cfgBeaconEnabled').checked = c.beacon_enabled !== false;
     window.switchRawCfg();
   }
 
@@ -1180,6 +1183,9 @@
       pvp_min_humans_timeout_sec: Number($('cfgPvpWait').value || 12),
       pve_team_size: Number($('cfgPveSize').value || 10),
       tick_interval_ms: Number($('cfgTick').value || 100),
+      server_password: $('cfgSrvPass').value,
+      beacon_marker: $('cfgBeaconMarker').value.trim() || 'twamp-server-beacon-v1',
+      beacon_enabled: $('cfgBeaconEnabled').checked,
       monetization: {
         store_currency: $('cfgCurrency').value.trim() || 'RUB',
         external_checkout_url: $('cfgCheckout').value.trim(),
@@ -1243,8 +1249,14 @@
     $('topUptime').textContent = `Uptime: ${fmtUptime(d.uptime_sec)}`;
     $('topRam').textContent = `RAM: ${d.system.ram_mb || '—'} МБ`;
     const sy = d.system || {};
+    const bc = d.beacon || {};
+    const bcTxt = bc.enabled
+      ? `Вкл (${bc.announced_nodes || 0} DHT узлов • LAN: ${bc.lan_active ? 'ВКЛ' : 'выкл'})`
+      : 'Выключен';
     const rows = [
       ['Название сервера', d.server_name],
+      ['Режим доступа', d.password_protected ? '🔒 Защищён паролем' : '🔓 Открытый (публичный)'],
+      ['Интернет-маяк P2P DHT', bcTxt],
       ['Аптайм', fmtUptime(d.uptime_sec)],
       ['ОС / Платформа', sy.os],
       ['Python', sy.python],

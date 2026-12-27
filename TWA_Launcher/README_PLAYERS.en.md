@@ -30,8 +30,12 @@ Welcome to the open-source **Total War: Arena** community multiplayer launcher (
 - **Client status pill** (`✓ Client ready`) & **Account pill** (`Username • VIP`).
 
 ### Tab 1: Servers
-- Click **+ Add Server** and enter any server's `IP:Port` (e.g., `185.12.34.56:8000` or a Radmin VPN / LAN IP).
-- **Live Auto-Refresh:** Server status, online count, ping (ms), VIP bonus, and mod count update automatically every **20 seconds** by default. Use the **`Auto:`** dropdown (`Off / 10s / 15s / 20s / 30s / 60s`) to customize the interval, or click **`↻ Refresh`** anytime for an immediate refresh.
+- **3 SA-MP-style sub-tabs:**
+  - **★ Favorites** — your saved servers (+ **+ Add IP** to enter any `IP:Port` manually).
+  - **🌐 Internet (Beacon)** — automatically discovers live servers worldwide via the free decentralized P2P BitTorrent Mainline DHT beacon (zero central server) + optional `community_servers.json` registry. Click **★ Add to Favorites** to bookmark any server.
+  - **📡 Local Network (LAN)** — instantly finds servers running on this PC, LAN, Hamachi, or Radmin VPN (`UDP 55566`).
+- **Access column (`🔓 Open` / `🔒 Locked`):** instantly shows whether a server is public or password-protected. Joining a locked server prompts for the password and remembers it cleanly per server.
+- **Live Auto-Refresh:** Server status, access, online count, ping (ms), VIP bonus, and mod count refresh automatically every **20 seconds** (`Off / 10s–60s`), or click **`↻ Refresh`** anytime.
 - **★ Web Store** opens the selected server's store (`/shop`) in your chosen language.
 - **Promo Code** lets you redeem server gift codes right from the Launcher.
 

@@ -33,6 +33,10 @@
   "mods_enabled": true,
   "mods_dir": "mods",
   "client_lua_enabled": false,
+  "server_password": "",
+  "beacon_enabled": true,
+  "beacon_marker": "twamp-server-beacon-v1",
+  "lan_beacon_port": 55566,
   "monetization": {
     "admin_panel_enabled": true,
     "admin_api_key": "CHANGE_ME_ADMIN_SECRET_KEY",
