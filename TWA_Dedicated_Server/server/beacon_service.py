@@ -37,6 +37,7 @@ DHT_BOOTSTRAP_NODES: tuple[tuple[str, int], ...] = (
     ("router.bittorrent.com", 6881),
     ("dht.transmissionbt.com", 6881),
     ("router.utorrent.com", 6881),
+    ("dht.libtorrent.org", 25401),
     ("dht.aelitis.com", 6881),
 )
 
@@ -306,15 +307,17 @@ class BeaconService:
         queried: set[tuple[str, int]] = set()
         tokens: dict[tuple[str, int], tuple[bytes, bytes]] = {}  # (ip, port) -> (node_id, token)
 
-        # 2. Iterative Kademlia get_peers walk (up to 4 rounds, 8 parallel queries per round)
-        for _round in range(4):
-            unqueried = [
-                (addr, nid) for addr, nid in candidates.items() if addr not in queried
-            ]
+        # 2. Iterative Kademlia get_peers walk (up to 8 rounds, 12 parallel queries/round)
+        #    Converges across ~20M Mainline DHT nodes to the true top-16 closest XOR nodes (~21-24 bits).
+        for _round in range(8):
+            closest_all = sorted(candidates.items(), key=lambda item: _xor_dist(item[1], info_hash))
+            # Stop early once the 16 closest known nodes have all been queried (converged)
+            if _round >= 4 and all(addr in queried for addr, _ in closest_all[:16]):
+                break
+            unqueried = [(addr, nid) for addr, nid in closest_all if addr not in queried]
             if not unqueried:
                 break
-            unqueried.sort(key=lambda item: _xor_dist(item[1], info_hash))
-            batch = unqueried[:8]
+            batch = unqueried[:12]
             for addr, _ in batch:
                 queried.add(addr)
 
@@ -324,7 +327,7 @@ class BeaconService:
                     port,
                     b"get_peers",
                     {b"id": self.node_id, b"info_hash": info_hash},
-                    timeout=2.2,
+                    timeout=1.6,
                 )
                 for (ip, port), _ in batch
             ]
@@ -351,8 +354,8 @@ class BeaconService:
             self.announced_nodes = 0
             return 0
 
-        # 3. Announce our HTTP port to the 12 closest nodes that issued valid tokens
-        sorted_targets = sorted(tokens.items(), key=lambda kv: _xor_dist(kv[1][0], info_hash))[:12]
+        # 3. Announce our HTTP port to the 16 closest nodes that issued valid tokens
+        sorted_targets = sorted(tokens.items(), key=lambda kv: _xor_dist(kv[1][0], info_hash))[:16]
         ann_coros = [
             self._dht_rpc(
                 ip,

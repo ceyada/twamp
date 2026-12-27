@@ -29,6 +29,7 @@ DHT_BOOTSTRAP_NODES: tuple[tuple[str, int], ...] = (
     ("router.bittorrent.com", 6881),
     ("dht.transmissionbt.com", 6881),
     ("router.utorrent.com", 6881),
+    ("dht.libtorrent.org", 25401),
     ("dht.aelitis.com", 6881),
 )
 
@@ -121,15 +122,17 @@ def _xor_dist(a: bytes, b: bytes) -> int:
 
 def discover_dht_peers(
     marker: str = DEFAULT_BEACON_MARKER,
-    timeout: float = 4.5,
+    timeout: float = 6.0,
 ) -> list[tuple[str, int]]:
     """
     Queries the global BitTorrent Mainline DHT for peers announcing `SHA1(marker)`.
+    Performs an adaptive iterative Kademlia walk (up to 8 rounds, 12 parallel queries/round)
+    so it converges to the true closest XOR nodes (~21-24 matching bits across ~20M DHT nodes).
     Returns deduplicated list of `(ip, http_port)` tuples (still verified by Launcher via HTTP).
     """
     info_hash = marker_to_info_hash(marker)
     node_id = os.urandom(20)
-    deadline = time.monotonic() + max(1.5, float(timeout))
+    deadline = time.monotonic() + max(2.0, float(timeout))
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setblocking(False)
@@ -150,14 +153,16 @@ def discover_dht_peers(
         found_peers: set[tuple[str, int]] = set()
         tid_seq = 1
 
-        for _round in range(4):
+        for round_idx in range(8):
             if time.monotonic() >= deadline:
                 break
-            unqueried = [(addr, nid) for addr, nid in candidates.items() if addr not in queried]
+            closest_all = sorted(candidates.items(), key=lambda item: _xor_dist(item[1], info_hash))
+            if round_idx >= 5 and all(addr in queried for addr, _ in closest_all[:16]):
+                break
+            unqueried = [(addr, nid) for addr, nid in closest_all if addr not in queried]
             if not unqueried:
                 break
-            unqueried.sort(key=lambda item: _xor_dist(item[1], info_hash))
-            batch = unqueried[:10]
+            batch = unqueried[:12]
             for (ip, port), _ in batch:
                 queried.add((ip, port))
                 tid = struct.pack("!H", tid_seq & 0xFFFF)
@@ -175,9 +180,11 @@ def discover_dht_peers(
                 except Exception:
                     pass
 
-            round_end = min(deadline, time.monotonic() + 1.15)
+            round_start = time.monotonic()
+            round_end = min(deadline, round_start + (0.85 if round_idx < 2 else 0.75))
+            round_replies = 0
             while time.monotonic() < round_end:
-                rem = max(0.05, round_end - time.monotonic())
+                rem = max(0.03, round_end - time.monotonic())
                 readable, _, _ = select.select([sock], [], [], rem)
                 if not readable:
                     break
@@ -191,6 +198,7 @@ def discover_dht_peers(
                 r = msg.get(b"r")
                 if not isinstance(r, dict):
                     continue
+                round_replies += 1
                 for peer in _parse_compact_peers(r.get(b"values")):
                     found_peers.add(peer)
                 nodes_raw = r.get(b"nodes")
@@ -198,6 +206,12 @@ def discover_dht_peers(
                     for nid, nip, nport in _parse_compact_nodes(nodes_raw):
                         if (nip, nport) not in candidates:
                             candidates[(nip, nport)] = nid
+                # Early-advance once most nodes in this round replied so 8 rounds stay snappy
+                if (
+                    round_replies >= max(3, int(len(batch) * 0.65))
+                    and (time.monotonic() - round_start) >= 0.30
+                ):
+                    break
 
         return sorted(found_peers)
     finally:
@@ -239,7 +253,7 @@ def fetch_community_registry(
 
 def discover_internet_candidates(
     marker: str = DEFAULT_BEACON_MARKER,
-    timeout: float = 4.5,
+    timeout: float = 6.0,
     include_registry: bool = True,
 ) -> list[tuple[str, int]]:
     """Combines Global P2P Mainline DHT peers + optional GitHub community registry."""

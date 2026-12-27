@@ -903,7 +903,7 @@ class TWALauncherApp:
             self.status_bar.config(text=self._t("beacon_scanning_inet"), fg=WARN_AMBER)
 
         def _worker():
-            candidates = discover_internet_candidates(marker=self.beacon_marker, timeout=4.5, include_registry=True)
+            candidates = discover_internet_candidates(marker=self.beacon_marker, timeout=6.0, include_registry=True)
             verified: list[dict] = []
             lock = threading.Lock()
 
