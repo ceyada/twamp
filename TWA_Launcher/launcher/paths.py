@@ -161,3 +161,30 @@ def load_server_passwords() -> dict[str, str]:
 def save_server_passwords(pw_map: dict[str, str]) -> None:
     path = os.path.join(get_user_config_dir(), "server_passwords.json")
     _json_save(path, pw_map)
+
+
+def load_server_history() -> list[dict[str, Any]]:
+    path = os.path.join(get_user_config_dir(), "server_history.json")
+    data = _json_load(path, [])
+    if not isinstance(data, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in data:
+        if isinstance(item, dict) and item.get("ip"):
+            try:
+                out.append(
+                    {
+                        "name": str(item.get("name") or item["ip"]),
+                        "ip": str(item["ip"]).strip(),
+                        "port": int(item.get("port", 8000)),
+                        "last_connected": int(item.get("last_connected", 0)),
+                    }
+                )
+            except Exception:
+                continue
+    return out
+
+
+def save_server_history(history: list[dict[str, Any]]) -> None:
+    path = os.path.join(get_user_config_dir(), "server_history.json")
+    _json_save(path, history[:100])

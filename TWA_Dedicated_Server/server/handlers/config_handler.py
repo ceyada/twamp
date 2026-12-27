@@ -18,21 +18,20 @@ import os
 from aiohttp import web
 
 from server.config import DATA_DIR, load_server_config, resolve_public_host
-from server.shop_runtime import get_runtime_file_bytes
-
-_JSON_FILE_CACHE: dict[str, bytes] = {}
+from server.shop_runtime import get_runtime_file_path
 
 
-def _read_cached_json_bytes(filename: str) -> bytes | None:
-    path = os.path.join(DATA_DIR, filename)
-    if not os.path.exists(path):
+def _resolve_json_file_path(filename: str) -> str | None:
+    # Prevent path traversal while streaming directly from OS page cache via FileResponse (0 MB Python RAM!)
+    safe = os.path.basename(filename)
+    if not safe or safe != filename:
         return None
-    mtime = int(os.path.getmtime(path))
-    cache_key = f"{filename}:{mtime}"
-    if cache_key not in _JSON_FILE_CACHE:
-        with open(path, "rb") as f:
-            _JSON_FILE_CACHE[cache_key] = f.read()
-    return _JSON_FILE_CACHE[cache_key]
+    path = os.path.join(DATA_DIR, safe)
+    return path if os.path.isfile(path) else None
+
+
+def _json_file_response(path: str) -> web.StreamResponse:
+    return web.FileResponse(path, headers={"Content-Type": "application/json; charset=utf-8"})
 
 
 def build_dynamic_stack_obj(request: web.Request) -> dict:
@@ -147,19 +146,20 @@ async def handle_public_config(request: web.Request) -> web.Response:
     if name in ("stack_config", "live", "local"):
         return web.json_response(stack_obj)
 
-    rt_raw = get_runtime_file_bytes(f"{name}.json")
-    if rt_raw is not None:
-        return web.Response(body=rt_raw, content_type="application/json")
+    rt_path = get_runtime_file_path(f"{name}.json")
+    if rt_path is not None:
+        return _json_file_response(rt_path)
 
-    raw = _read_cached_json_bytes(f"{name}.json")
-    if raw is not None:
-        return web.Response(body=raw, content_type="application/json")
+    disk_path = _resolve_json_file_path(f"{name}.json")
+    if disk_path is not None:
+        return _json_file_response(disk_path)
     return web.json_response(stack_obj)
 
 
-async def handle_game_data_file(request: web.Request) -> web.Response:
+async def handle_game_data_file(request: web.Request) -> web.StreamResponse:
     """
-    Serves `/twa-game-data.local/<file>.json` and root `/<file>.json` directly from `server/data/`.
+    Serves `/twa-game-data.local/<file>.json` and root `/<file>.json` directly from
+    `.runtime_cache/` or `server/data/` via `web.FileResponse` (zero Python RAM copy!).
     """
     req_path = request.path.rstrip("/")
     basename = req_path.split("/")[-1]
@@ -170,13 +170,13 @@ async def handle_game_data_file(request: web.Request) -> web.Response:
         basename = "live.versions.json"
 
     # Dynamic runtime overlay from `shop_config.json` (VIP prices, custom bundles, showcase, rates)
-    rt_raw = get_runtime_file_bytes(basename)
-    if rt_raw is not None:
-        return web.Response(body=rt_raw, content_type="application/json")
+    rt_path = get_runtime_file_path(basename)
+    if rt_path is not None:
+        return _json_file_response(rt_path)
 
-    raw = _read_cached_json_bytes(basename)
-    if raw is not None:
-        return web.Response(body=raw, content_type="application/json")
+    disk_path = _resolve_json_file_path(basename)
+    if disk_path is not None:
+        return _json_file_response(disk_path)
 
     # Match prefix if client requested e.g. `rules_engine_live.json` or `catalogue_0.json`
     for candidate in (
@@ -194,8 +194,11 @@ async def handle_game_data_file(request: web.Request) -> web.Response:
     ):
         stem = candidate.replace("_0.json", "").replace("live.", "").replace(".json", "")
         if stem in basename:
-            cand_raw = _read_cached_json_bytes(candidate)
-            if cand_raw is not None:
-                return web.Response(body=cand_raw, content_type="application/json")
+            cand_rt = get_runtime_file_path(candidate)
+            if cand_rt is not None:
+                return _json_file_response(cand_rt)
+            cand_disk = _resolve_json_file_path(candidate)
+            if cand_disk is not None:
+                return _json_file_response(cand_disk)
 
     return web.json_response({}, status=200)

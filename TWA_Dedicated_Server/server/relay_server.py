@@ -40,6 +40,7 @@ Total War: Arena — UDP Pinger (`55563`) & TCP `CAReconn01` Lockstep Battle Rel
 import asyncio
 import logging
 import random
+import socket
 import struct
 import time
 from dataclasses import dataclass, field
@@ -279,6 +280,14 @@ class BattleRelayServer:
     # CAReconn01 TCP Connection Handler (`0x10c57730` & `0x10c4d3d0`)
     # ------------------------------------------------------------------
     async def _handle_tcp_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        # Disable Nagle's algorithm so 100ms lockstep TICK_END packets flush immediately without coalescing
+        sock = writer.get_extra_info("socket")
+        if sock is not None:
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            except Exception:
+                pass
         try:
             hs = await asyncio.wait_for(reader.readexactly(40), timeout=15.0)
         except Exception as e:
@@ -535,9 +544,19 @@ class BattleRelayServer:
 
     async def _lockstep_tick_loop(self, room: ActiveBattleRoom):
         interval = max(0.02, room.tick_interval_ms / 1000.0)
+        loop = asyncio.get_running_loop()
+        next_tick = loop.time() + interval
         try:
             while not room.finished:
-                await asyncio.sleep(interval)
+                delay = next_tick - loop.time()
+                if delay > 0.0:
+                    await asyncio.sleep(delay)
+                next_tick += interval
+                # Prevent burst catch-up if host paused momentarily
+                now = loop.time()
+                if next_tick < now - interval:
+                    next_tick = now + interval
+
                 active_conns = [s for s in room.players.values() if s.joined and not s.dropped and s.conn and not s.conn.closed]
                 if not active_conns:
                     room.finished = True
@@ -554,11 +573,18 @@ class BattleRelayServer:
                         s.pending_commands.clear()
 
                 tick_payload = struct.pack("<I", room.tick_count)
-                for s in active_conns:
-                    if s.conn and not s.conn.closed:
-                        for cf in cmd_frames:
-                            await s.conn.send_inner_msg(0x04, cf)
-                        await s.conn.send_inner_msg(0x05, tick_payload)
+
+                async def _dispatch_slot(slot: BattlePlayerSlot):
+                    if not slot.conn or slot.conn.closed:
+                        return
+                    for cf in cmd_frames:
+                        await slot.conn.send_inner_msg(0x04, cf)
+                    await slot.conn.send_inner_msg(0x05, tick_payload)
+
+                if len(active_conns) == 1:
+                    await _dispatch_slot(active_conns[0])
+                else:
+                    await asyncio.gather(*(_dispatch_slot(s) for s in active_conns), return_exceptions=True)
         except asyncio.CancelledError:
             pass
         finally:

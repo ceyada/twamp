@@ -704,8 +704,70 @@ async def main():
             finally:
                 os.environ.pop("TWA_SERVER_PASSWORD", None)
 
-            print("[OK 10/10] Password-Protected Server Access (403/200 Enforcement) & LAN UDP Discovery Beacon")
-            print("\nALL 10 STANDALONE SERVER SELF-CHECKS PASSED!")
+            print("[OK 10/11] Password-Protected Server Access (403/200 Enforcement) & LAN UDP Discovery Beacon")
+
+            # ------------------------------------------------------------------
+            # 11. Progressive IP Anti-Bruteforce (5->5m, +5->15m, +5->1h, +5->24h, reset on login)
+            # ------------------------------------------------------------------
+            from server.security import BAN_DURATIONS_SEC, FAILS_PER_BAN, ip_guard
+
+            ip_guard.clear_all()
+            # 11a. Live HTTP test on 127.0.0.1: 4 bad logins -> 401, 5th -> 429 (300s)
+            for attempt in range(1, FAILS_PER_BAN):
+                async with http.post(f"{base}/api/auth/login", json={"username": "SelfTest1", "password": f"bad_{attempt}"}) as r:
+                    d_bad = await r.json()
+                    assert r.status == 401 and d_bad.get("attempts_remaining") == (FAILS_PER_BAN - attempt)
+
+            async with http.post(f"{base}/api/auth/login", json={"username": "SelfTest1", "password": "bad_5"}) as r:
+                d_ban = await r.json()
+                assert r.status == 429 and d_ban.get("code") == "rate_limited"
+                assert d_ban.get("ban_level") == 1 and d_ban.get("retry_after") == 300
+                assert r.headers.get("Retry-After") == "300"
+
+            # 11b. While IP is banned, EVEN valid creds for a DIFFERENT username are blocked with 429!
+            async with http.post(f"{base}/api/auth/login", json={"username": "SelfTest2", "password": "pw2"}) as r:
+                assert r.status == 429
+
+            # 11c. Verify Admin v2 security bans list + unban works (simulate unban via guard so admin auth itself isn't blocked on 127.0.0.1)
+            ip_guard.unban_ip("127.0.0.1")
+            async with http.post(f"{base}/api/auth/login", json={"username": "SelfTest2", "password": "pw2"}) as r:
+                assert r.status == 200
+
+            # 11d. Verify exact 4-tier escalation schedule on isolated synthetic IP (5m -> 15m -> 1h -> 24h -> 24h) + full reset on success
+            sim_ip = "203.0.113.77"
+            sim_t = 1_800_000_000.0
+            for expected_level, expected_dur in enumerate((300, 900, 3600, 86400, 86400), start=1):
+                for miss in range(FAILS_PER_BAN - 1):
+                    st = ip_guard.record_failure(sim_ip, now=sim_t + miss)
+                    assert st["blocked"] is False and st["attempts_remaining"] == (FAILS_PER_BAN - 1 - miss)
+                st_ban = ip_guard.record_failure(sim_ip, now=sim_t + 4)
+                assert st_ban["blocked"] is True
+                assert st_ban["retry_after"] == expected_dur, f"Level {expected_level}: expected {expected_dur}, got {st_ban}"
+                assert st_ban["strike_level"] == expected_level
+                # During active ban, check_blocked returns True and remaining seconds
+                is_blk, rem, lvl = ip_guard.check_blocked(sim_ip, now=sim_t + 10)
+                assert is_blk is True and rem == (expected_dur - 6) and lvl == expected_level
+                # Advance simulated clock past ban expiry
+                sim_t += expected_dur + 10
+
+            # Verify Admin v2 lists the simulated IP & unbans cleanly
+            async with http.get(f"{base}/api/admin2/security/bans", headers={"X-Admin-Key": adm_k}) as r:
+                sb = await r.json()
+                assert r.status == 200 and any(rec["ip"] == sim_ip for rec in sb["records"])
+
+            # Successful login resets strike level completely -> next 5 misses start back at 5 min (300s)!
+            ip_guard.record_success(sim_ip)
+            is_blk, _, lvl = ip_guard.check_blocked(sim_ip, now=sim_t)
+            assert is_blk is False and lvl == 0
+            for _ in range(FAILS_PER_BAN - 1):
+                assert ip_guard.record_failure(sim_ip, now=sim_t)["blocked"] is False
+            st_reset = ip_guard.record_failure(sim_ip, now=sim_t)
+            assert st_reset["blocked"] is True and st_reset["retry_after"] == 300 and st_reset["strike_level"] == 1
+            async with http.post(f"{base}/api/admin2/security/unban", headers={"X-Admin-Key": adm_k}, json={"ip": sim_ip}) as r:
+                assert r.status == 200 and (await r.json())["removed"] is True
+
+            print("[OK 11/11] Progressive IP Anti-Bruteforce (5m -> 15m -> 1h -> 24h, 429 Enforcement & Login Reset)")
+            print("\nALL 11 STANDALONE SERVER SELF-CHECKS PASSED!")
     finally:
         await app["matchmaker"].stop()
         await voice.stop()

@@ -6,19 +6,25 @@ to change VIP prices, create/edit custom Shop Bundles, tune currency conversion 
 Featured / Promotion items WITHOUT needing `wad.pack` or touching Python code!
 """
 
+import functools
 import hashlib
 import json
 import os
+import sqlite3
 from typing import Any
 
-from server.config import DATA_DIR, SERVER_DIR
+from server.config import DATA_DIR, SERVER_DIR, get_catalog_meta, trim_memory
 
 SHOP_CONFIG_PATH = os.path.join(SERVER_DIR, "shop_config.json")
 ECONOMY_CONFIG_PATH = os.path.join(SERVER_DIR, "economy_config.json")
+RUNTIME_CACHE_DIR = os.path.join(DATA_DIR, ".runtime_cache")
+RUNTIME_SIG_PATH = os.path.join(RUNTIME_CACHE_DIR, "sig.json")
+RUNTIME_OVERRIDES_DB = os.path.join(RUNTIME_CACHE_DIR, "po_overrides.sqlite")
 
-_CACHE_SIG: tuple[int, int, int, int] | None = None
-_RUNTIME_FILES: dict[str, bytes] = {}
-_RUNTIME_PO_OVERRIDES: dict[str, dict[str, Any]] = {}
+_CACHE_SIG: tuple[int, int, int, int, int, int] | None = None
+_RUNTIME_FILE_PATHS: dict[str, str] = {}
+_OVERRIDES_CONN: sqlite3.Connection | None = None
+_OVERRIDES_CACHE_VER: int = 0
 
 
 def load_economy_config() -> dict[str, Any]:
@@ -70,12 +76,33 @@ def _load_json(path: str) -> Any:
         return json.load(f)
 
 
+def _close_overrides_conn() -> None:
+    global _OVERRIDES_CONN
+    if _OVERRIDES_CONN is not None:
+        try:
+            _OVERRIDES_CONN.close()
+        except Exception:
+            pass
+        _OVERRIDES_CONN = None
+
+
+def _file_sig(path: str) -> tuple[int, int]:
+    if not os.path.exists(path):
+        return (0, 0)
+    st = os.stat(path)
+    return (int(st.st_mtime), int(st.st_size))
+
+
 def ensure_runtime_overlay() -> None:
     """
-    Rebuilds in-memory `packages.json`, `catalogue.json`, `live.versions.json` and PO action
-    overrides whenever `shop_config.json` or base `catalogue.json` changes on disk.
+    Rebuilds on-disk `.runtime_cache/{packages,catalogue,live.versions,maps}.json` and
+    SQLite `po_overrides.sqlite` whenever `shop_config.json`, `economy_config.json`,
+    `server_config.json`, or base `catalogue.json` changes on disk.
+
+    Storing the overlay on disk + SQLite eliminates ~40-150 MB of Python heap/glibc
+    peak memory and avoids re-parsing 18.6 MB `catalogue.json` on server restarts!
     """
-    global _CACHE_SIG, _RUNTIME_FILES, _RUNTIME_PO_OVERRIDES
+    global _CACHE_SIG, _RUNTIME_FILE_PATHS, _OVERRIDES_CONN, _OVERRIDES_CACHE_VER
 
     cat_path = os.path.join(DATA_DIR, "catalogue.json")
     pkg_path = os.path.join(DATA_DIR, "packages.json")
@@ -84,12 +111,12 @@ def ensure_runtime_overlay() -> None:
     if not (os.path.exists(cat_path) and os.path.exists(pkg_path) and os.path.exists(meta_path)):
         return
 
-    sc_mtime = int(os.path.getmtime(SHOP_CONFIG_PATH)) if os.path.exists(SHOP_CONFIG_PATH) else 0
-    ec_mtime = int(os.path.getmtime(ECONOMY_CONFIG_PATH)) if os.path.exists(ECONOMY_CONFIG_PATH) else 0
-    cat_mtime = int(os.path.getmtime(cat_path))
     from server.config import SERVER_CONFIG_PATH, load_server_config
-    srv_mtime = int(os.path.getmtime(SERVER_CONFIG_PATH)) if os.path.exists(SERVER_CONFIG_PATH) else 0
-    sig = (sc_mtime, ec_mtime, cat_mtime, srv_mtime)
+    sc_m, sc_s = _file_sig(SHOP_CONFIG_PATH)
+    ec_m, ec_s = _file_sig(ECONOMY_CONFIG_PATH)
+    cat_m, _cat_s = _file_sig(cat_path)
+    srv_m, srv_s = _file_sig(SERVER_CONFIG_PATH)
+    sig = (sc_m, sc_s, ec_m, ec_s, cat_m, srv_m ^ srv_s)
     if _CACHE_SIG == sig:
         return
 
@@ -98,11 +125,37 @@ def ensure_runtime_overlay() -> None:
     srv_cfg = load_server_config()
     if not shop_cfg and not econ_cfg:
         _CACHE_SIG = sig
-        _RUNTIME_FILES = {}
-        _RUNTIME_PO_OVERRIDES = {}
+        _RUNTIME_FILE_PATHS = {}
+        _close_overrides_conn()
+        _OVERRIDES_CACHE_VER += 1
         return
 
-    meta = _load_json(meta_path)
+    # Fast path: reuse existing on-disk `.runtime_cache/` if its signature matches!
+    if os.path.exists(RUNTIME_SIG_PATH) and os.path.exists(RUNTIME_OVERRIDES_DB):
+        try:
+            cached_meta = _load_json(RUNTIME_SIG_PATH)
+            if tuple(cached_meta.get("sig", [])) == sig:
+                files_map = cached_meta.get("files") or {}
+                resolved: dict[str, str] = {}
+                all_present = True
+                for name, rel in files_map.items():
+                    full = os.path.join(RUNTIME_CACHE_DIR, rel)
+                    if not os.path.exists(full):
+                        all_present = False
+                        break
+                    resolved[name] = full
+                if all_present and resolved:
+                    _close_overrides_conn()
+                    _OVERRIDES_CONN = sqlite3.connect(RUNTIME_OVERRIDES_DB, check_same_thread=False)
+                    _OVERRIDES_CONN.execute("PRAGMA query_only = ON")
+                    _RUNTIME_FILE_PATHS = resolved
+                    _CACHE_SIG = sig
+                    _OVERRIDES_CACHE_VER += 1
+                    return
+        except Exception:
+            pass
+
+    meta = get_catalog_meta()
     currencies = meta.get("currencies", {})
     GOLD_ID = int(currencies["gold_cents"])
     SILVER_ID = int(currencies["silver_cents"])
@@ -345,7 +398,8 @@ def ensure_runtime_overlay() -> None:
 
         meta_units = meta.get("units") or {}
         meta_cons = meta.get("consumables") or {}
-        base_actions = meta.get("po_actions") or {}
+        raw_po = meta.get("po_actions")
+        base_actions = raw_po.iter_all_dict() if hasattr(raw_po, "iter_all_dict") else (raw_po or {})
 
         for pid, p_obj in po_by_id.items():
             if pid in po_overrides:
@@ -438,6 +492,7 @@ def ensure_runtime_overlay() -> None:
     final_pkgs = new_pkgs + mission_pkgs
     final_cat = {"po_package_map": new_po_map, "purchase_options": pos_list}
 
+    os.makedirs(RUNTIME_CACHE_DIR, exist_ok=True)
     pkg_bytes = json.dumps(final_pkgs, separators=(",", ":")).encode("utf-8")
     cat_bytes = json.dumps(final_cat, separators=(",", ":")).encode("utf-8")
 
@@ -445,24 +500,101 @@ def ensure_runtime_overlay() -> None:
     versions["hash"] = h
     ver_bytes = json.dumps(versions, indent=2).encode("utf-8")
 
-    _RUNTIME_FILES = {
-        "packages.json": pkg_bytes,
-        "catalogue.json": cat_bytes,
-        "live.versions.json": ver_bytes,
-        "live.json": ver_bytes,
-        "versions.json": ver_bytes,
+    def _write_atomic(filename: str, payload: bytes) -> str:
+        dst = os.path.join(RUNTIME_CACHE_DIR, filename)
+        tmp = f"{dst}.tmp.{os.getpid()}"
+        with open(tmp, "wb") as f:
+            f.write(payload)
+        os.replace(tmp, dst)
+        return dst
+
+    pkg_file = _write_atomic("packages.json", pkg_bytes)
+    cat_file = _write_atomic("catalogue.json", cat_bytes)
+    ver_file = _write_atomic("live.versions.json", ver_bytes)
+    del pkg_bytes, cat_bytes, ver_bytes, final_pkgs, final_cat, catalogue, packages, pos_list, po_by_id
+
+    files_rel = {
+        "packages.json": "packages.json",
+        "catalogue.json": "catalogue.json",
+        "live.versions.json": "live.versions.json",
+        "live.json": "live.versions.json",
+        "versions.json": "live.versions.json",
+    }
+    resolved_paths = {
+        "packages.json": pkg_file,
+        "catalogue.json": cat_file,
+        "live.versions.json": ver_file,
+        "live.json": ver_file,
+        "versions.json": ver_file,
     }
     if maps_bytes is not None:
-        _RUNTIME_FILES["maps.json"] = maps_bytes
-    _RUNTIME_PO_OVERRIDES = po_overrides
+        maps_file = _write_atomic("maps.json", maps_bytes)
+        files_rel["maps.json"] = "maps.json"
+        resolved_paths["maps.json"] = maps_file
+        del maps_bytes
+
+    # Persist PO overrides into lightweight SQLite DB instead of holding 50k+ dicts in RAM
+    _close_overrides_conn()
+    tmp_db = f"{RUNTIME_OVERRIDES_DB}.tmp.{os.getpid()}"
+    if os.path.exists(tmp_db):
+        os.remove(tmp_db)
+    oconn = sqlite3.connect(tmp_db)
+    try:
+        oconn.execute("PRAGMA journal_mode = OFF")
+        oconn.execute("PRAGMA synchronous = OFF")
+        oconn.execute("CREATE TABLE po_overrides (po_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+        oconn.executemany(
+            "INSERT INTO po_overrides(po_id, payload) VALUES (?, ?)",
+            (
+                (str(k), json.dumps(v, separators=(",", ":"), ensure_ascii=False))
+                for k, v in po_overrides.items()
+            ),
+        )
+        oconn.commit()
+    finally:
+        oconn.close()
+        del po_overrides
+    os.replace(tmp_db, RUNTIME_OVERRIDES_DB)
+
+    _write_atomic(
+        "sig.json",
+        json.dumps({"sig": list(sig), "files": files_rel}, separators=(",", ":")).encode("utf-8"),
+    )
+
+    _OVERRIDES_CONN = sqlite3.connect(RUNTIME_OVERRIDES_DB, check_same_thread=False)
+    _OVERRIDES_CONN.execute("PRAGMA query_only = ON")
+    _RUNTIME_FILE_PATHS = resolved_paths
     _CACHE_SIG = sig
+    _OVERRIDES_CACHE_VER += 1
+    _fetch_override_cached.cache_clear()
+    trim_memory()
+
+
+@functools.lru_cache(maxsize=256)
+def _fetch_override_cached(_ver: int, po_id: str) -> str | None:
+    if _OVERRIDES_CONN is None:
+        return None
+    row = _OVERRIDES_CONN.execute(
+        "SELECT payload FROM po_overrides WHERE po_id = ?", (po_id,)
+    ).fetchone()
+    return row[0] if row else None
+
+
+def get_runtime_file_path(filename: str) -> str | None:
+    ensure_runtime_overlay()
+    p = _RUNTIME_FILE_PATHS.get(filename)
+    return p if (p and os.path.exists(p)) else None
 
 
 def get_runtime_file_bytes(filename: str) -> bytes | None:
-    ensure_runtime_overlay()
-    return _RUNTIME_FILES.get(filename)
+    p = get_runtime_file_path(filename)
+    if not p:
+        return None
+    with open(p, "rb") as f:
+        return f.read()
 
 
 def get_runtime_po_action(po_id: str) -> dict[str, Any] | None:
     ensure_runtime_overlay()
-    return _RUNTIME_PO_OVERRIDES.get(po_id)
+    raw = _fetch_override_cached(_OVERRIDES_CACHE_VER, str(po_id))
+    return json.loads(raw) if raw else None

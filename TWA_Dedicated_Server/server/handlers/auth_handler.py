@@ -14,6 +14,12 @@ from aiohttp import web
 from server.config import get_catalog_meta, load_server_config, resolve_public_host
 from server.db.database import db
 from server.handlers.mods_handler import list_server_mods
+from server.security import (
+    check_ip_rate_limit,
+    get_client_ip,
+    ip_guard,
+    make_rate_limit_response,
+)
 
 # Fallback IP -> token mapping for initial client requests that do not carry a token yet
 ACTIVE_IP_TOKENS: dict[str, str] = {}
@@ -133,34 +139,52 @@ def resolve_request_user(request: web.Request, body: dict[str, Any] | None = Non
 # ------------------------------------------------------------------
 # Server Access Password Check (Open vs Password-Protected Server)
 # ------------------------------------------------------------------
-def check_server_password(request: web.Request, body: dict[str, Any] | None = None) -> web.Response | None:
+def check_server_password(
+    request: web.Request,
+    body: dict[str, Any] | None = None,
+    *,
+    reset_on_success: bool = False,
+) -> web.Response | None:
     """
     If `server_password` is configured (non-empty) in `server_config.json`, enforces that
     the caller provides the matching password via `X-Server-Password` header or JSON `server_password`.
+    Protected by progressive IP anti-bruteforce (`server/security.py`).
     """
     cfg = load_server_config()
     expected = str(cfg.get("server_password") or "")
     if not expected:
         return None
+    rl_err = check_ip_rate_limit(request)
+    if rl_err is not None:
+        return rl_err
     supplied = (request.headers.get("X-Server-Password") or "").strip()
     if not supplied and isinstance(body, dict):
         supplied = str(body.get("server_password") or "").strip()
     if not supplied or not hmac.compare_digest(supplied, expected):
-        return web.json_response(
-            {
-                "status": "error",
-                "error": "server_password_required",
-                "password_protected": True,
-                "message": "Требуется правильный пароль сервера / Invalid or missing server password.",
-            },
-            status=403,
-        )
+        # Count wrong supplied passwords (and empty attempts on verify_password) toward IP bruteforce
+        attempts_remaining = None
+        if supplied or reset_on_success:
+            st = ip_guard.record_failure(get_client_ip(request))
+            if st["blocked"]:
+                return make_rate_limit_response(st["retry_after"], st["strike_level"])
+            attempts_remaining = st["attempts_remaining"]
+        payload = {
+            "status": "error",
+            "error": "server_password_required",
+            "password_protected": True,
+            "message": "Требуется правильный пароль сервера / Invalid or missing server password.",
+        }
+        if attempts_remaining is not None:
+            payload["attempts_remaining"] = attempts_remaining
+        return web.json_response(payload, status=403)
+    if reset_on_success:
+        ip_guard.record_success(get_client_ip(request))
     return None
 
 
 async def handle_api_verify_password(request: web.Request) -> web.Response:
     body = await read_json_body(request)
-    err = check_server_password(request, body)
+    err = check_server_password(request, body, reset_on_success=True)
     if err is not None:
         return err
     cfg = load_server_config()
@@ -177,13 +201,14 @@ async def handle_api_verify_password(request: web.Request) -> web.Response:
 # ------------------------------------------------------------------
 async def handle_api_register(request: web.Request) -> web.Response:
     body = await read_json_body(request)
-    pw_err = check_server_password(request, body)
+    pw_err = check_server_password(request, body, reset_on_success=False)
     if pw_err is not None:
         return pw_err
     username = str(body.get("username") or "").strip()
     password = str(body.get("password") or "").strip()
     try:
         res = db.register_account(username, password)
+        ip_guard.record_success(get_client_ip(request))
         bind_ip_token(request.remote, res["session_token"])
         uid_int = int(res["user_id"])
         from server.plugin_manager import plugin_manager
@@ -209,14 +234,19 @@ async def handle_api_register(request: web.Request) -> web.Response:
 
 
 async def handle_api_login(request: web.Request) -> web.Response:
+    rl_err = check_ip_rate_limit(request)
+    if rl_err is not None:
+        return rl_err
     body = await read_json_body(request)
-    pw_err = check_server_password(request, body)
+    pw_err = check_server_password(request, body, reset_on_success=False)
     if pw_err is not None:
         return pw_err
     username = str(body.get("username") or "").strip()
     password = str(body.get("password") or "").strip()
+    client_ip = get_client_ip(request)
     try:
         res = db.login_account(username, password)
+        ip_guard.record_success(client_ip)
         bind_ip_token(request.remote, res["session_token"])
         uid_int = int(res["user_id"])
         from server.plugin_manager import plugin_manager
@@ -236,7 +266,17 @@ async def handle_api_login(request: web.Request) -> web.Response:
             }
         )
     except ValueError as ve:
-        return web.json_response({"status": "error", "message": str(ve)}, status=401)
+        st = ip_guard.record_failure(client_ip)
+        if st["blocked"]:
+            return make_rate_limit_response(st["retry_after"], st["strike_level"])
+        return web.json_response(
+            {
+                "status": "error",
+                "message": str(ve),
+                "attempts_remaining": st["attempts_remaining"],
+            },
+            status=401,
+        )
     except Exception as e:
         return web.json_response({"status": "error", "message": str(e)}, status=500)
 

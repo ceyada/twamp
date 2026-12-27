@@ -53,10 +53,12 @@ from launcher.paths import (
     enable_high_dpi,
     get_icon_path,
     load_launcher_config,
+    load_server_history,
     load_server_passwords,
     load_servers,
     load_sessions,
     save_launcher_config,
+    save_server_history,
     save_server_passwords,
     save_servers,
     save_sessions,
@@ -129,7 +131,8 @@ class TWALauncherApp:
         self.servers = load_servers()  # Favorites list
         self.internet_servers: list[dict] = []  # Discovered via global P2P DHT + Registry
         self.lan_servers: list[dict] = []  # Discovered via LAN UDP broadcast
-        self.server_subtab: str = "favorites"  # 'favorites' | 'internet' | 'lan'
+        self.history_servers: list[dict] = load_server_history()  # Previously connected servers
+        self.server_subtab: str = "favorites"  # 'favorites' | 'internet' | 'lan' | 'history'
 
         self.sessions = load_sessions()
         self.server_passwords = load_server_passwords()
@@ -328,12 +331,12 @@ class TWALauncherApp:
     # Page 1: SA-MP Style Server Browser (Favorites / Internet Beacon / LAN)
     # ------------------------------------------------------------------
     def _build_servers_page(self, parent: tk.Frame):
-        # Row 1: SA-MP Sub-Tabs (Favorites | Internet Beacon | LAN)
+        # Row 1: SA-MP Sub-Tabs (Favorites | Internet Beacon | LAN | History)
         sub_row = tk.Frame(parent, bg=BG_DARK)
         sub_row.pack(fill="x", pady=(0, 8))
 
         self.subtab_btns: dict[str, tk.Button] = {}
-        for sk in ("favorites", "internet", "lan"):
+        for sk in ("favorites", "internet", "lan", "history"):
             b = tk.Button(
                 sub_row, command=lambda k=sk: self._switch_server_subtab(k),
                 bg=BG_PANEL, fg=TEXT_MUTED, activebackground=BG_HOVER, activeforeground="#fff",
@@ -358,6 +361,7 @@ class TWALauncherApp:
         self.btn_add_srv = _tbtn(self._add_server_dialog, fg=GOLD_LIGHT)
         self.btn_add_fav = _tbtn(self._add_selected_to_favorites, fg=GOLD_LIGHT, bg="#262011")
         self.btn_del_srv = _tbtn(self._delete_selected_server, fg="#e59898")
+        self.btn_clear_hist = _tbtn(self._clear_history, fg="#e59898")
         self.btn_refresh_srv = _tbtn(lambda: self._refresh_active_list(manual=True), fg=TEXT_MAIN)
 
         ar_frame = tk.Frame(tb, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
@@ -429,12 +433,16 @@ class TWALauncherApp:
                 b.config(bg="#262011", fg=GOLD_LIGHT, highlightbackground=GOLD, highlightthickness=1)
             else:
                 b.config(bg=BG_PANEL, fg=TEXT_MUTED, highlightthickness=0)
-        # Show "Add to Favorites" on Internet/LAN, "Remove" on Favorites
+        # Contextual action buttons per sub-tab
+        self.btn_add_fav.pack_forget()
+        self.btn_del_srv.pack_forget()
+        self.btn_clear_hist.pack_forget()
         if self.server_subtab == "favorites":
-            self.btn_add_fav.pack_forget()
             self.btn_del_srv.pack(side="left", padx=(0, 6), after=self.btn_add_srv)
+        elif self.server_subtab == "history":
+            self.btn_add_fav.pack(side="left", padx=(0, 6), after=self.btn_add_srv)
+            self.btn_clear_hist.pack(side="left", padx=(0, 6), after=self.btn_add_fav)
         else:
-            self.btn_del_srv.pack_forget()
             self.btn_add_fav.pack(side="left", padx=(0, 6), after=self.btn_add_srv)
 
     def _switch_server_subtab(self, subtab: str):
@@ -446,6 +454,11 @@ class TWALauncherApp:
             self._scan_internet_beacon(force=True)
         elif subtab == "lan":
             self._scan_lan_beacon()
+        elif subtab == "history":
+            if self.history_servers:
+                self._ping_server_list(self.history_servers, manual=True)
+            elif not self._is_launching:
+                self.status_bar.config(text=self._t("history_empty_status"), fg=TEXT_MUTED)
         else:
             self._refresh_favorites_servers(manual=False)
 
@@ -454,6 +467,8 @@ class TWALauncherApp:
             return self.internet_servers
         if self.server_subtab == "lan":
             return self.lan_servers
+        if self.server_subtab == "history":
+            return self.history_servers
         return self.servers
 
     # ------------------------------------------------------------------
@@ -699,10 +714,12 @@ class TWALauncherApp:
         self.subtab_btns["favorites"].config(text=self._t("subtab_favorites"))
         self.subtab_btns["internet"].config(text=self._t("subtab_internet"))
         self.subtab_btns["lan"].config(text=self._t("subtab_lan"))
+        self.subtab_btns["history"].config(text=self._t("subtab_history"))
 
         self.btn_add_srv.config(text=self._t("btn_add_srv"))
         self.btn_add_fav.config(text=self._t("btn_add_fav"))
         self.btn_del_srv.config(text=self._t("btn_del_srv"))
+        self.btn_clear_hist.config(text=self._t("btn_clear_hist"))
         self.btn_refresh_srv.config(text=self._t("btn_refresh"))
         self.auto_refresh_lbl.config(text=self._t("auto_refresh_lbl"))
         vals = [self._auto_refresh_label_for(s) for s in AUTO_REFRESH_CHOICES]
@@ -803,10 +820,60 @@ class TWALauncherApp:
         pw = self.server_passwords.get(skey, "")
         return {"X-Server-Password": pw} if pw else {}
 
+    def _format_retry_duration(self, seconds: int) -> str:
+        sec = max(1, int(seconds))
+        if self.lang == "ru":
+            if sec >= 3600:
+                h, m = sec // 3600, (sec % 3600) // 60
+                return f"{h} ч {m} мин" if m else f"{h} ч"
+            if sec >= 60:
+                m, s = sec // 60, sec % 60
+                return f"{m} мин {s} сек" if (s and m < 10) else f"{m} мин"
+            return f"{sec} сек"
+        if sec >= 3600:
+            h, m = sec // 3600, (sec % 3600) // 60
+            return f"{h}h {m}m" if m else f"{h}h"
+        if sec >= 60:
+            m, s = sec // 60, sec % 60
+            return f"{m}m {s}s" if (s and m < 10) else f"{m}m"
+        return f"{sec}s"
+
+    def _record_server_history(self, srv: dict):
+        skey = f"{srv['ip']}:{srv['port']}"
+        meta = self.server_meta_cache.get(skey) or {}
+        name = str(meta.get("name") or srv.get("name") or skey)
+        entry = {
+            "name": name,
+            "ip": str(srv["ip"]),
+            "port": int(srv["port"]),
+            "last_connected": int(time.time()),
+        }
+        self.history_servers = [
+            entry,
+            *[s for s in self.history_servers if f"{s['ip']}:{s['port']}" != skey],
+        ][:100]
+        save_server_history(self.history_servers)
+        if self.server_subtab == "history":
+            self._populate_server_table()
+
+    def _clear_history(self):
+        if not self.history_servers:
+            return
+        if not messagebox.askyesno(self._t("dlg_clear_hist_title"), self._t("dlg_clear_hist_ask")):
+            return
+        self.history_servers = []
+        save_server_history([])
+        if self.server_subtab == "history":
+            self.selected_key = None
+            self._populate_server_table()
+            self._update_selected_banner()
+            if not self._is_launching:
+                self.status_bar.config(text=self._t("history_cleared_status"), fg=TEXT_MUTED)
+
     def _prompt_and_verify_password(self, srv: dict, force_prompt: bool = False) -> bool:
         """
         Ensures we have a valid saved password for a password-protected server.
-        Returns True if server is open or password verified; False if user cancelled.
+        Returns True if server is open or password verified; False if user cancelled or rate-limited.
         """
         skey = f"{srv['ip']}:{srv['port']}"
         meta = self.server_meta_cache.get(skey) or {}
@@ -815,7 +882,7 @@ class TWALauncherApp:
 
         # If we already have a saved password and not forced to re-prompt, verify quickly
         if not force_prompt and self.server_passwords.get(skey):
-            code, _ = http_json(
+            code, data = http_json(
                 f"http://{skey}/api/server/verify_password",
                 method="POST",
                 payload={"server_password": self.server_passwords[skey]},
@@ -824,6 +891,10 @@ class TWALauncherApp:
             )
             if code == 200:
                 return True
+            if code == 429:
+                dur = self._format_retry_duration(int(data.get("retry_after", 300)))
+                messagebox.showerror(self._t("srv_pw_title"), self._t("rate_limited_msg", dur=dur))
+                return False
             # Stale/changed password -> clear and prompt user!
             self.server_passwords.pop(skey, None)
             save_server_passwords(self.server_passwords)
@@ -837,7 +908,7 @@ class TWALauncherApp:
             )
             if entered is None:
                 return False
-            code, _data = http_json(
+            code, data = http_json(
                 f"http://{skey}/api/server/verify_password",
                 method="POST",
                 payload={"server_password": entered},
@@ -847,8 +918,16 @@ class TWALauncherApp:
             if code == 200:
                 self.server_passwords[skey] = entered
                 save_server_passwords(self.server_passwords)
+                self._record_server_history(srv)
                 return True
-            messagebox.showerror(self._t("srv_pw_title"), self._t("srv_pw_wrong"))
+            if code == 429:
+                dur = self._format_retry_duration(int(data.get("retry_after", 300)))
+                messagebox.showerror(self._t("srv_pw_title"), self._t("rate_limited_msg", dur=dur))
+                return False
+            msg = self._t("srv_pw_wrong")
+            if isinstance(data, dict) and data.get("attempts_remaining") is not None:
+                msg += self._t("attempts_left_suffix", n=data["attempts_remaining"])
+            messagebox.showerror(self._t("srv_pw_title"), msg)
 
     # ------------------------------------------------------------------
     # Server Browser, DHT/LAN Beacon & Periodic Auto-Refresh Logic
@@ -891,6 +970,11 @@ class TWALauncherApp:
                 self._ping_server_list(self.internet_servers, manual=False)
         elif self.server_subtab == "lan":
             self._scan_lan_beacon()
+        elif self.server_subtab == "history":
+            if self.history_servers:
+                self._ping_server_list(self.history_servers, manual=manual)
+            elif manual and not self._is_launching:
+                self.status_bar.config(text=self._t("history_empty_status"), fg=TEXT_MUTED)
         else:
             self._refresh_favorites_servers(manual=manual)
 
@@ -1012,7 +1096,7 @@ class TWALauncherApp:
     def _get_selected_server(self) -> dict | None:
         if not self.selected_key:
             return None
-        for lst in (self._active_server_list(), self.servers, self.internet_servers, self.lan_servers):
+        for lst in (self._active_server_list(), self.servers, self.internet_servers, self.lan_servers, self.history_servers):
             for s in lst:
                 if f"{s['ip']}:{s['port']}" == self.selected_key:
                     return s
@@ -1290,8 +1374,12 @@ class TWALauncherApp:
                         "onboarding_seen": bool(data.get("onboarding_seen", False)),
                     }
                     save_sessions(self.sessions)
+                    self._record_server_history(srv)
                     self._update_selected_banner()
                     self._render_account_page()
+                elif status == 429:
+                    dur = self._format_retry_duration(int(data.get("retry_after", 300)))
+                    self.auth_msg.config(text=self._t("rate_limited_msg", dur=dur), fg=ERR_RED)
                 elif status == 403 and data.get("error") == "server_password_required":
                     self.server_passwords.pop(skey, None)
                     save_server_passwords(self.server_passwords)
@@ -1300,7 +1388,10 @@ class TWALauncherApp:
                     else:
                         self.auth_msg.config(text=self._t("srv_pw_wrong"), fg=ERR_RED)
                 else:
-                    self.auth_msg.config(text=data.get("message") or self._t("auth_failed"), fg=ERR_RED)
+                    msg = data.get("message") or self._t("auth_failed")
+                    if isinstance(data, dict) and data.get("attempts_remaining") is not None:
+                        msg += self._t("attempts_left_suffix", n=data["attempts_remaining"])
+                    self.auth_msg.config(text=msg, fg=ERR_RED)
 
             self.root.after(0, _done)
 
@@ -1558,9 +1649,13 @@ class TWALauncherApp:
 
                     self.root.after(0, _reauth)
                     return
+                if code == 429:
+                    dur = self._format_retry_duration(int(res.get("retry_after", 300)))
+                    raise RuntimeError(self._t("rate_limited_msg", dur=dur))
                 if code != 200:
                     raise RuntimeError(self._t("err_srv_unavail", skey=skey, msg=res.get("message", f"HTTP {code}")))
 
+                self.root.after(0, lambda s_rec=srv: self._record_server_history(s_rec))
                 skip_welcome = bool(res.get("onboarding_seen", True))
                 mounted_mods = sync_server_mods(
                     game_dir=gdir,

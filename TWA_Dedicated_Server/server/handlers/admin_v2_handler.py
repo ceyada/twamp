@@ -902,6 +902,39 @@ async def handle_admin2_audit(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok", "audit": db_mod.db.get_admin_audit_log(limit=250)})
 
 
+async def handle_admin2_security_bans(request: web.Request) -> web.Response:
+    err = _check_admin_auth(request)
+    if err:
+        return err
+    from server.security import BAN_DURATIONS_SEC, FAILS_PER_BAN, ip_guard
+    return web.json_response(
+        {
+            "status": "ok",
+            "fails_per_ban": FAILS_PER_BAN,
+            "ban_durations_sec": list(BAN_DURATIONS_SEC),
+            "records": ip_guard.list_records(),
+        }
+    )
+
+
+async def handle_admin2_security_unban(request: web.Request) -> web.Response:
+    err = _check_admin_auth(request)
+    if err:
+        return err
+    from server.security import ip_guard
+    body = await read_json_body(request)
+    if body.get("clear_all"):
+        cnt = ip_guard.clear_all()
+        db_mod.db.log_admin_action("security_unban_all", "*", {"cleared": cnt}, _client_ip(request))
+        return web.json_response({"status": "ok", "cleared": cnt})
+    ip = str(body.get("ip") or "").strip()
+    if not ip:
+        return web.json_response({"status": "error", "message": "ip is required"}, status=400)
+    removed = ip_guard.unban_ip(ip)
+    db_mod.db.log_admin_action("security_unban_ip", ip, {"removed": removed}, _client_ip(request))
+    return web.json_response({"status": "ok", "ip": ip, "removed": removed})
+
+
 async def handle_admin2_backup_db(request: web.Request) -> web.Response:
     err = _check_admin_auth(request)
     if err:

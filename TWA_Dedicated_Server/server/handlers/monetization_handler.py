@@ -46,6 +46,12 @@ def _mon_cfg() -> dict[str, Any]:
 
 
 def _check_admin_auth(request: web.Request) -> web.Response | None:
+    from server.security import check_ip_rate_limit, get_client_ip, ip_guard, make_rate_limit_response
+
+    rl_err = check_ip_rate_limit(request)
+    if rl_err is not None:
+        return rl_err
+
     mcfg = _mon_cfg()
     if not mcfg.get("admin_panel_enabled", True):
         return web.json_response({"status": "error", "message": "Admin panel disabled in server_config.json"}, status=403)
@@ -62,7 +68,18 @@ def _check_admin_auth(request: web.Request) -> web.Response | None:
         supplied = (request.query.get("key") or "").strip()
 
     if not supplied or not hmac.compare_digest(supplied, expected):
-        return web.json_response({"status": "error", "message": "Invalid or missing X-Admin-Key"}, status=401)
+        attempts_remaining = None
+        if supplied:
+            st = ip_guard.record_failure(get_client_ip(request))
+            if st["blocked"]:
+                return make_rate_limit_response(st["retry_after"], st["strike_level"])
+            attempts_remaining = st["attempts_remaining"]
+        payload = {"status": "error", "message": "Invalid or missing X-Admin-Key"}
+        if attempts_remaining is not None:
+            payload["attempts_remaining"] = attempts_remaining
+        return web.json_response(payload, status=401)
+
+    ip_guard.record_success(get_client_ip(request))
     return None
 
 

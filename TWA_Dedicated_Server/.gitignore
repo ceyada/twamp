@@ -9,6 +9,8 @@ __pycache__/
 # Runtime database, logs, and player S3 storage
 server/data/arena.db
 server/data/arena.db-*
+server/data/.catalog_index.sqlite*
+server/data/.runtime_cache/
 server/data/s3_storage/
 *.log
 last_crash.json
