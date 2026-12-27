@@ -1,0 +1,45 @@
+# Python & virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# PyInstaller temporary build files
+_build_tmp/
+build/
+dist/
+*.spec
+
+# Server runtime database, logs, and S3 storage
+**/server/data/arena.db
+**/server/data/arena.db-*
+**/server/data/s3_storage/
+*.log
+last_crash.json
+
+# Local secrets & environment files (templates *.example.* ARE committed)
+**/server/server_config.json
+**/deploy/.env
+launcher_config.json
+
+# Server runtime uploaded mods & local plugin state
+**/server/mods/*.pack
+**/server/mods/mods_manifest.json
+**/server/mods/client_twa_mod.lua
+**/server/plugins/plugins_state.json
+
+# Never commit copyrighted Total War: Arena game client files
+Arena.exe
+game.dll
+*.pack
+# Keep our open-source Russian UI localization overlay pack (zero copyrighted CA assets)
+!TWA_Launcher/client_patch/twa_loc_ru.pack
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.bak

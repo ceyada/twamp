@@ -1,0 +1,1319 @@
+"""
+Total War: Arena — Open Multiplayer Launcher (SA-MP Community Edition)
+(`launcher/launcher_gui.py`)
+
+Features:
+  - Imperial dark-gold high-DPI Roman interface with custom shield icon
+  - Instant Russian (default) / English language switcher in header (persisted in config.json)
+  - Tab 1 (Servers): Live server browser with manual Refresh button AND configurable periodic
+    auto-refresh (default every 20s, options: Off / 10s / 15s / 20s / 30s / 60s), Add/Remove servers,
+    Web Store (`/shop`), Promo Code redeemer, 1-click PLAY with patch check + SHA-256 mod sync
+  - Tab 2 (Account & VIP): Per-server Login / Register, live Gold / Silver / Free XP / VIP display
+  - Tab 3 (Client, Language & Mods): Multi-drive Game Auto-Finder, 1-click Patch / Restore Vanilla,
+    In-Game Client Language Switcher (Russian RU / English EN + optional custom local_ru.pack import),
+    and active server `.pack` mods viewer
+"""
+
+import json
+import os
+import sys
+import threading
+import time
+import tkinter as tk
+from tkinter import filedialog, messagebox, simpledialog, ttk
+import urllib.error
+import urllib.request
+import webbrowser
+
+if not getattr(sys, "frozen", False):
+    _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _ROOT not in sys.path:
+        sys.path.insert(0, _ROOT)
+
+from launcher.game_patcher import (
+    COMPANION_FILES,
+    apply_client_patch,
+    find_game_installations,
+    inspect_client_patch_status,
+    inspect_game_localization,
+    install_external_ru_pack,
+    is_valid_game_dir,
+    remove_external_ru_pack,
+    restore_vanilla_backup,
+)
+from launcher.i18n import normalize_lang, t
+from launcher.paths import (
+    apply_dark_titlebar,
+    enable_high_dpi,
+    get_icon_path,
+    load_launcher_config,
+    load_servers,
+    load_sessions,
+    save_launcher_config,
+    save_servers,
+    save_sessions,
+)
+from launcher.process_manager import launch_arena_client, sync_server_mods
+
+# Imperial Obsidian & Burnished Gold Palette
+BG_DARK = "#0c0f15"
+BG_PANEL = "#141923"
+BG_CARD = "#1b212e"
+BG_HOVER = "#252e40"
+BG_INPUT = "#0a0d13"
+GOLD = "#d4af37"
+GOLD_LIGHT = "#f3d26a"
+TEXT_MAIN = "#f0ece2"
+TEXT_MUTED = "#8f9bb0"
+OK_GREEN = "#38c172"
+WARN_AMBER = "#e6a23c"
+ERR_RED = "#e05656"
+BORDER = "#2a3244"
+
+AUTO_REFRESH_CHOICES = (0, 10, 15, 20, 30, 60)
+
+
+def http_json(url: str, method: str = "GET", payload: dict | None = None, headers: dict | None = None, timeout: float = 4.0) -> tuple[int, dict]:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    hdrs = {"User-Agent": "TWALauncher/3.1"}
+    if data is not None:
+        hdrs["Content-Type"] = "application/json"
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            body = r.read().decode("utf-8", errors="replace")
+            return r.status, json.loads(body) if body else {}
+    except urllib.error.HTTPError as he:
+        body = he.read().decode("utf-8", errors="replace")
+        try:
+            return he.code, json.loads(body)
+        except Exception:
+            return he.code, {"status": "error", "message": body or str(he)}
+    except Exception as ex:
+        return 0, {"status": "error", "message": str(ex)}
+
+
+class TWALauncherApp:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.cfg = load_launcher_config()
+        self.lang = normalize_lang(self.cfg.get("language", "ru"))
+        self.game_lang = normalize_lang(self.cfg.get("game_language", "ru"))
+        self.auto_refresh_sec = int(self.cfg.get("auto_refresh_sec", 20))
+        if self.auto_refresh_sec not in AUTO_REFRESH_CHOICES:
+            self.auto_refresh_sec = 20
+
+        self.root.title(self._t("app_title_launcher"))
+        self.root.geometry("1200x790")
+        self.root.minsize(1040, 690)
+        self.root.configure(bg=BG_DARK)
+
+        ico = get_icon_path()
+        if ico:
+            try:
+                self.root.iconbitmap(ico)
+            except Exception:
+                pass
+
+        self.servers = load_servers()
+        self.sessions = load_sessions()
+        self.server_meta_cache: dict[str, dict] = {}
+        self.selected_key: str | None = None
+        self.current_page: str = "servers"
+        self.game_dir_var = tk.StringVar(value=self.cfg.get("game_dir", ""))
+
+        # Safe periodic auto-refresh state
+        self._auto_timer_id: str | None = None
+        self._refresh_in_flight: int = 0
+        self._is_launching: bool = False
+        self._closed: bool = False
+        self._last_refresh_ts: str = ""
+
+        self._configure_ttk_styles()
+        self._build_header()
+        self._build_footer()
+        self._build_nav_and_pages()
+        self._apply_translations()
+        apply_dark_titlebar(self.root)
+
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+        # Initial auto-detect if game_dir missing or invalid
+        if not is_valid_game_dir(self.game_dir_var.get()):
+            self._auto_find_game_async(silent=True)
+        else:
+            self._refresh_client_status()
+
+        self._populate_server_table()
+        self._select_initial_server()
+        self._refresh_all_servers(manual=True)
+        self._schedule_auto_refresh()
+
+    def _t(self, key: str, **kwargs) -> str:
+        return t(self.lang, key, **kwargs)
+
+    def _on_close(self):
+        self._closed = True
+        if self._auto_timer_id:
+            try:
+                self.root.after_cancel(self._auto_timer_id)
+            except Exception:
+                pass
+            self._auto_timer_id = None
+        self.root.destroy()
+
+    def _configure_ttk_styles(self):
+        st = ttk.Style()
+        try:
+            st.theme_use("clam")
+        except Exception:
+            pass
+        st.configure(
+            "TWA.Treeview",
+            background=BG_PANEL,
+            foreground=TEXT_MAIN,
+            fieldbackground=BG_PANEL,
+            bordercolor=BORDER,
+            rowheight=38,
+            font=("Segoe UI", 10),
+        )
+        st.configure(
+            "TWA.Treeview.Heading",
+            background=BG_CARD,
+            foreground=GOLD_LIGHT,
+            relief="flat",
+            font=("Segoe UI", 10, "bold"),
+            padding=(8, 7),
+        )
+        st.map(
+            "TWA.Treeview",
+            background=[("selected", "#2a2414")],
+            foreground=[("selected", GOLD_LIGHT)],
+        )
+        st.map("TWA.Treeview.Heading", background=[("active", BG_HOVER)])
+        st.configure(
+            "TWA.TCombobox",
+            fieldbackground=BG_INPUT,
+            background=BG_CARD,
+            foreground=TEXT_MAIN,
+            bordercolor=BORDER,
+            arrowcolor=GOLD,
+        )
+        st.map(
+            "TWA.TCombobox",
+            fieldbackground=[("readonly", BG_INPUT)],
+            selectbackground=[("readonly", BG_CARD)],
+            selectforeground=[("readonly", TEXT_MAIN)],
+        )
+
+    # ------------------------------------------------------------------
+    # Header Bar
+    # ------------------------------------------------------------------
+    def _build_header(self):
+        hdr = tk.Frame(self.root, bg=BG_PANEL)
+        hdr.pack(fill="x", side="top")
+        tk.Frame(self.root, bg=GOLD, height=2).pack(fill="x", side="top")
+
+        h_in = tk.Frame(hdr, bg=BG_PANEL)
+        h_in.pack(fill="x", padx=24, pady=14)
+
+        left = tk.Frame(h_in, bg=BG_PANEL)
+        left.pack(side="left")
+        tk.Label(left, text="TOTAL WAR: ARENA", font=("Segoe UI", 17, "bold"), bg=BG_PANEL, fg=GOLD_LIGHT).pack(anchor="w")
+        self.hdr_sub_lbl = tk.Label(left, font=("Segoe UI", 9), bg=BG_PANEL, fg=TEXT_MUTED)
+        self.hdr_sub_lbl.pack(anchor="w", pady=(2, 0))
+
+        right = tk.Frame(h_in, bg=BG_PANEL)
+        right.pack(side="right", pady=4)
+
+        # Launcher UI Language Toggle (RU | EN)
+        lang_wrap = tk.Frame(right, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1)
+        lang_wrap.pack(side="left", padx=(0, 10))
+        self.btn_lang_ru = tk.Button(
+            lang_wrap, text="RU", command=lambda: self._set_ui_lang("ru"),
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=9, pady=5, cursor="hand2"
+        )
+        self.btn_lang_ru.pack(side="left")
+        self.btn_lang_en = tk.Button(
+            lang_wrap, text="EN", command=lambda: self._set_ui_lang("en"),
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=9, pady=5, cursor="hand2"
+        )
+        self.btn_lang_en.pack(side="left")
+
+        # Quick Game Language pill (clicking jumps to Client/Lang tab)
+        self.glang_pill = tk.Button(
+            right, command=lambda: self._switch_page("client"),
+            bg=BG_CARD, fg=GOLD_LIGHT, activebackground=BG_HOVER, activeforeground="#fff",
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=6, cursor="hand2"
+        )
+        self.glang_pill.pack(side="left", padx=(0, 10))
+
+        self.patch_pill = tk.Button(
+            right, command=lambda: self._switch_page("client"),
+            bg=BG_CARD, fg=WARN_AMBER, activebackground=BG_HOVER, activeforeground="#fff",
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=6, cursor="hand2"
+        )
+        self.patch_pill.pack(side="left", padx=(0, 10))
+
+        self.acc_pill = tk.Button(
+            right, command=lambda: self._switch_page("account"),
+            bg=BG_CARD, fg=TEXT_MAIN, activebackground=BG_HOVER, activeforeground="#fff",
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=6, cursor="hand2"
+        )
+        self.acc_pill.pack(side="left")
+
+    # ------------------------------------------------------------------
+    # Navigation Tabs & Pages
+    # ------------------------------------------------------------------
+    def _build_nav_and_pages(self):
+        nav = tk.Frame(self.root, bg=BG_DARK)
+        nav.pack(fill="x", padx=22, pady=(12, 8))
+
+        self.nav_btns: dict[str, tk.Button] = {}
+        for key in ("servers", "account", "client"):
+            b = tk.Button(
+                nav, command=lambda k=key: self._switch_page(k),
+                bg=BG_PANEL, fg=TEXT_MUTED, activebackground=BG_HOVER, activeforeground="#fff",
+                relief="flat", font=("Segoe UI", 10, "bold"), padx=16, pady=8, cursor="hand2"
+            )
+            b.pack(side="left", padx=(0, 8))
+            self.nav_btns[key] = b
+
+        self.pages_wrap = tk.Frame(self.root, bg=BG_DARK)
+        self.pages_wrap.pack(fill="both", expand=True, padx=22, pady=(0, 10))
+
+        self.pages: dict[str, tk.Frame] = {
+            "servers": tk.Frame(self.pages_wrap, bg=BG_DARK),
+            "account": tk.Frame(self.pages_wrap, bg=BG_DARK),
+            "client": tk.Frame(self.pages_wrap, bg=BG_DARK),
+        }
+
+        self._build_servers_page(self.pages["servers"])
+        self._build_account_page(self.pages["account"])
+        self._build_client_page(self.pages["client"])
+        self._switch_page("servers")
+
+    def _switch_page(self, key: str):
+        self.current_page = key
+        for k, frame in self.pages.items():
+            frame.pack_forget()
+            btn = self.nav_btns[k]
+            if k == key:
+                btn.config(bg="#262011", fg=GOLD_LIGHT, highlightbackground=GOLD, highlightthickness=1)
+            else:
+                btn.config(bg=BG_PANEL, fg=TEXT_MUTED, highlightthickness=0)
+        self.pages[key].pack(fill="both", expand=True)
+        if key == "account":
+            self._render_account_page()
+        elif key == "client":
+            self._refresh_client_status()
+            self._refresh_mods_view()
+
+    # ------------------------------------------------------------------
+    # Page 1: Server Browser (with Manual + Periodic Auto-Refresh)
+    # ------------------------------------------------------------------
+    def _build_servers_page(self, parent: tk.Frame):
+        tb = tk.Frame(parent, bg=BG_DARK)
+        tb.pack(fill="x", pady=(0, 8))
+
+        def _tbtn(cmd, fg=TEXT_MAIN, bg=BG_CARD):
+            b = tk.Button(
+                tb, command=cmd, bg=bg, fg=fg,
+                activebackground=BG_HOVER, activeforeground="#fff",
+                relief="flat", font=("Segoe UI", 10, "bold"), padx=12, pady=6, cursor="hand2"
+            )
+            b.pack(side="left", padx=(0, 8))
+            return b
+
+        self.btn_add_srv = _tbtn(self._add_server_dialog, fg=GOLD_LIGHT)
+        self.btn_del_srv = _tbtn(self._delete_selected_server, fg="#e59898")
+        self.btn_refresh_srv = _tbtn(lambda: self._refresh_all_servers(manual=True), fg=TEXT_MAIN)
+
+        # Periodic Auto-Refresh Selector
+        ar_frame = tk.Frame(tb, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
+        ar_frame.pack(side="left", padx=(4, 0))
+        self.auto_refresh_lbl = tk.Label(ar_frame, font=("Segoe UI", 9), bg=BG_PANEL, fg=TEXT_MUTED, padx=8)
+        self.auto_refresh_lbl.pack(side="left")
+        self.auto_refresh_var = tk.StringVar()
+        self.auto_refresh_combo = ttk.Combobox(
+            ar_frame, textvariable=self.auto_refresh_var, state="readonly",
+            width=7, font=("Segoe UI", 9, "bold"), style="TWA.TCombobox"
+        )
+        self.auto_refresh_combo.pack(side="left", padx=(0, 4), pady=3)
+        self.auto_refresh_combo.bind("<<ComboboxSelected>>", self._on_auto_refresh_changed)
+
+        # Right side store & promo shortcuts
+        self.btn_shop = tk.Button(
+            tb, command=self._open_server_shop,
+            bg="#262011", fg=GOLD_LIGHT, activebackground="#3b3118", activeforeground="#fff",
+            relief="flat", font=("Segoe UI", 10, "bold"), padx=14, pady=6, cursor="hand2"
+        )
+        self.btn_shop.pack(side="right", padx=(8, 0))
+        self.btn_promo = tk.Button(
+            tb, command=self._open_promo_dialog,
+            bg=BG_CARD, fg=OK_GREEN, activebackground=BG_HOVER, activeforeground="#fff",
+            relief="flat", font=("Segoe UI", 10, "bold"), padx=14, pady=6, cursor="hand2"
+        )
+        self.btn_promo.pack(side="right")
+
+        # Selected Server Info Strip
+        info = tk.Frame(parent, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
+        info.pack(fill="x", side="bottom", pady=(10, 0))
+        i_in = tk.Frame(info, bg=BG_PANEL)
+        i_in.pack(fill="x", padx=16, pady=10)
+        self.srv_title_lbl = tk.Label(i_in, font=("Segoe UI", 11, "bold"), bg=BG_PANEL, fg=GOLD_LIGHT, anchor="w")
+        self.srv_title_lbl.pack(fill="x")
+        self.srv_motd_lbl = tk.Label(i_in, font=("Segoe UI", 10), bg=BG_PANEL, fg=TEXT_MUTED, anchor="w")
+        self.srv_motd_lbl.pack(fill="x", pady=(2, 0))
+
+        # Server Table
+        tbl_wrap = tk.Frame(parent, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
+        tbl_wrap.pack(fill="both", expand=True)
+
+        cols = ("status", "name", "addr", "online", "ping", "vip", "mods")
+        self.tree = ttk.Treeview(tbl_wrap, columns=cols, show="headings", style="TWA.Treeview", selectmode="browse")
+        col_specs = [
+            ("status", 105, "center"),
+            ("name", 340, "w"),
+            ("addr", 180, "w"),
+            ("online", 95, "center"),
+            ("ping", 90, "center"),
+            ("vip", 115, "center"),
+            ("mods", 80, "center"),
+        ]
+        for cid, w, anc in col_specs:
+            self.tree.column(cid, width=w, anchor=anc, stretch=(cid == "name"))
+
+        ysb = ttk.Scrollbar(tbl_wrap, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=ysb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        ysb.pack(side="right", fill="y")
+        self.tree.bind("<<TreeviewSelect>>", self._on_server_selected)
+        self.tree.bind("<Double-1>", lambda _e: self._on_play_clicked())
+
+    # ------------------------------------------------------------------
+    # Page 2: Account & VIP Balance
+    # ------------------------------------------------------------------
+    def _build_account_page(self, parent: tk.Frame):
+        self.acc_container = tk.Frame(parent, bg=BG_DARK)
+        self.acc_container.pack(fill="both", expand=True)
+
+    def _render_account_page(self):
+        for w in self.acc_container.winfo_children():
+            w.destroy()
+
+        srv = self._get_selected_server()
+        if not srv:
+            tk.Label(self.acc_container, text=self._t("acc_select_srv"), font=("Segoe UI", 11), bg=BG_DARK, fg=TEXT_MUTED).pack(pady=40)
+            return
+
+        skey = f"{srv['ip']}:{srv['port']}"
+        sess = self.sessions.get(skey)
+
+        top = tk.Frame(self.acc_container, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
+        top.pack(fill="x", pady=(0, 14))
+        tk.Label(
+            top, text=self._t("acc_for_srv", name=srv["name"], skey=skey),
+            font=("Segoe UI", 11, "bold"), bg=BG_PANEL, fg=GOLD_LIGHT, padx=16, pady=12
+        ).pack(anchor="w")
+
+        if sess and sess.get("token"):
+            card = tk.Frame(self.acc_container, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
+            card.pack(fill="x")
+            ci = tk.Frame(card, bg=BG_PANEL)
+            ci.pack(fill="x", padx=20, pady=18)
+
+            tk.Label(
+                ci,
+                text=self._t("acc_commander", username=sess.get("username"), uid=sess.get("user_id")),
+                font=("Segoe UI", 14, "bold"), bg=BG_PANEL, fg="#fff"
+            ).pack(anchor="w")
+
+            bal = sess.get("balances") or {}
+            vip = sess.get("vip") or {}
+            vip_txt = (
+                self._t("acc_vip_active", h=vip.get("remaining_hours", 0))
+                if vip.get("active")
+                else self._t("acc_vip_inactive")
+            )
+
+            grid = tk.Frame(ci, bg=BG_PANEL)
+            grid.pack(fill="x", pady=(14, 16))
+            for title, val, clr in (
+                (self._t("acc_gold"), f"{int(bal.get('gold', 0)):,}".replace(",", " "), GOLD_LIGHT),
+                (self._t("acc_silver"), f"{int(bal.get('silver', 0)):,}".replace(",", " "), "#d8e0ef"),
+                (self._t("acc_fxp"), f"{int(bal.get('free_xp', 0)):,}".replace(",", " "), "#8ecae6"),
+                (self._t("acc_vip"), vip_txt, OK_GREEN if vip.get("active") else TEXT_MUTED),
+            ):
+                box = tk.Frame(grid, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1)
+                box.pack(side="left", fill="x", expand=True, padx=(0, 10))
+                tk.Label(box, text=title, font=("Segoe UI", 9, "bold"), bg=BG_CARD, fg=TEXT_MUTED).pack(anchor="w", padx=12, pady=(10, 2))
+                tk.Label(box, text=val, font=("Segoe UI", 13, "bold"), bg=BG_CARD, fg=clr).pack(anchor="w", padx=12, pady=(0, 10))
+
+            btns = tk.Frame(ci, bg=BG_PANEL)
+            btns.pack(fill="x")
+            tk.Button(btns, text=self._t("btn_refresh_bal"), command=self._refresh_account_balance, bg=BG_CARD, fg=TEXT_MAIN, relief="flat", font=("Segoe UI", 10, "bold"), padx=14, pady=7, cursor="hand2").pack(side="left", padx=(0, 8))
+            tk.Button(btns, text=self._t("btn_redeem_promo"), command=self._open_promo_dialog, bg=BG_CARD, fg=OK_GREEN, relief="flat", font=("Segoe UI", 10, "bold"), padx=14, pady=7, cursor="hand2").pack(side="left", padx=(0, 8))
+            tk.Button(btns, text=self._t("btn_topup"), command=self._open_server_shop, bg="#262011", fg=GOLD_LIGHT, relief="flat", font=("Segoe UI", 10, "bold"), padx=14, pady=7, cursor="hand2").pack(side="left", padx=(0, 8))
+            tk.Button(btns, text=self._t("btn_logout"), command=self._logout_selected, bg="#33161a", fg="#ff9999", relief="flat", font=("Segoe UI", 10), padx=14, pady=7, cursor="hand2").pack(side="right")
+        else:
+            card = tk.Frame(self.acc_container, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
+            card.pack(anchor="w", fill="x")
+            ci = tk.Frame(card, bg=BG_PANEL)
+            ci.pack(padx=24, pady=20, anchor="w")
+
+            tk.Label(ci, text=self._t("auth_title"), font=("Segoe UI", 12, "bold"), bg=BG_PANEL, fg=GOLD).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 14))
+            tk.Label(ci, text=self._t("auth_user"), font=("Segoe UI", 10), bg=BG_PANEL, fg=TEXT_MAIN).grid(row=1, column=0, sticky="w", pady=6)
+            self.u_entry = tk.Entry(ci, width=32, bg=BG_INPUT, fg="#fff", insertbackground=GOLD, relief="flat", highlightbackground=BORDER, highlightthickness=1, font=("Segoe UI", 11))
+            self.u_entry.grid(row=1, column=1, sticky="w", padx=(14, 0), ipady=4)
+
+            tk.Label(ci, text=self._t("auth_pass"), font=("Segoe UI", 10), bg=BG_PANEL, fg=TEXT_MAIN).grid(row=2, column=0, sticky="w", pady=6)
+            self.p_entry = tk.Entry(ci, width=32, show="•", bg=BG_INPUT, fg="#fff", insertbackground=GOLD, relief="flat", highlightbackground=BORDER, highlightthickness=1, font=("Segoe UI", 11))
+            self.p_entry.grid(row=2, column=1, sticky="w", padx=(14, 0), ipady=4)
+
+            row_b = tk.Frame(ci, bg=BG_PANEL)
+            row_b.grid(row=3, column=0, columnspan=2, sticky="w", pady=(16, 4))
+            tk.Button(row_b, text=self._t("btn_login"), command=lambda: self._do_auth("login"), bg=GOLD, fg="#110f0a", activebackground=GOLD_LIGHT, relief="flat", font=("Segoe UI", 10, "bold"), padx=22, pady=7, cursor="hand2").pack(side="left", padx=(0, 10))
+            tk.Button(row_b, text=self._t("btn_register"), command=lambda: self._do_auth("register"), bg=BG_CARD, fg=GOLD_LIGHT, activebackground=BG_HOVER, relief="flat", font=("Segoe UI", 10, "bold"), padx=18, pady=7, cursor="hand2").pack(side="left")
+
+            self.auth_msg = tk.Label(ci, text="", font=("Segoe UI", 10), bg=BG_PANEL, fg=WARN_AMBER)
+            self.auth_msg.grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
+
+    # ------------------------------------------------------------------
+    # Page 3: Client Path, Game Language Switcher, Auto-Patcher & Mods
+    # ------------------------------------------------------------------
+    def _build_client_page(self, parent: tk.Frame):
+        # Card 1: Game directory + Patcher
+        c1 = tk.Frame(parent, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
+        c1.pack(fill="x", pady=(0, 10))
+        c1_in = tk.Frame(c1, bg=BG_PANEL)
+        c1_in.pack(fill="x", padx=18, pady=12)
+
+        self.cli_dir_lbl = tk.Label(c1_in, font=("Segoe UI", 11, "bold"), bg=BG_PANEL, fg=GOLD)
+        self.cli_dir_lbl.pack(anchor="w")
+        row = tk.Frame(c1_in, bg=BG_PANEL)
+        row.pack(fill="x", pady=(6, 8))
+        tk.Entry(row, textvariable=self.game_dir_var, bg=BG_INPUT, fg="#fff", insertbackground=GOLD, relief="flat", highlightbackground=BORDER, highlightthickness=1, font=("Segoe UI", 10)).pack(side="left", fill="x", expand=True, ipady=4)
+        self.btn_autofind = tk.Button(row, command=lambda: self._auto_find_game_async(silent=False), bg=BG_CARD, fg=GOLD_LIGHT, relief="flat", font=("Segoe UI", 10, "bold"), padx=12, pady=5, cursor="hand2")
+        self.btn_autofind.pack(side="left", padx=(8, 0))
+        self.btn_browse = tk.Button(row, command=self._browse_game_dir, bg=BG_CARD, fg=TEXT_MAIN, relief="flat", font=("Segoe UI", 10), padx=12, pady=5, cursor="hand2")
+        self.btn_browse.pack(side="left", padx=(6, 0))
+
+        self.client_checks_frame = tk.Frame(c1_in, bg=BG_PANEL)
+        self.client_checks_frame.pack(fill="x", pady=(2, 8))
+
+        b_row = tk.Frame(c1_in, bg=BG_PANEL)
+        b_row.pack(fill="x")
+        self.btn_patch_1click = tk.Button(b_row, command=self._patch_client_now, bg=GOLD, fg="#12100a", activebackground=GOLD_LIGHT, relief="flat", font=("Segoe UI", 10, "bold"), padx=18, pady=6, cursor="hand2")
+        self.btn_patch_1click.pack(side="left", padx=(0, 10))
+        self.btn_restore_bak = tk.Button(b_row, command=self._restore_client_now, bg=BG_CARD, fg=TEXT_MUTED, relief="flat", font=("Segoe UI", 10), padx=14, pady=6, cursor="hand2")
+        self.btn_restore_bak.pack(side="left")
+        self.btn_open_dir = tk.Button(b_row, command=self._open_game_folder, bg=BG_CARD, fg=TEXT_MAIN, relief="flat", font=("Segoe UI", 10), padx=14, pady=6, cursor="hand2")
+        self.btn_open_dir.pack(side="right")
+
+        # Card 2: In-Game Client Language Switcher
+        c_lang = tk.Frame(parent, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
+        c_lang.pack(fill="x", pady=(0, 10))
+        cl_in = tk.Frame(c_lang, bg=BG_PANEL)
+        cl_in.pack(fill="x", padx=18, pady=12)
+
+        self.glang_title_lbl = tk.Label(cl_in, font=("Segoe UI", 11, "bold"), bg=BG_PANEL, fg=GOLD)
+        self.glang_title_lbl.pack(anchor="w")
+        self.glang_desc_lbl = tk.Label(cl_in, font=("Segoe UI", 9), bg=BG_PANEL, fg=TEXT_MUTED)
+        self.glang_desc_lbl.pack(anchor="w", pady=(2, 8))
+
+        gl_row = tk.Frame(cl_in, bg=BG_PANEL)
+        gl_row.pack(fill="x")
+        self.btn_glang_ru = tk.Button(
+            gl_row, command=lambda: self._set_game_lang("ru"),
+            relief="flat", font=("Segoe UI", 10, "bold"), padx=16, pady=6, cursor="hand2"
+        )
+        self.btn_glang_ru.pack(side="left", padx=(0, 8))
+        self.btn_glang_en = tk.Button(
+            gl_row, command=lambda: self._set_game_lang("en"),
+            relief="flat", font=("Segoe UI", 10, "bold"), padx=16, pady=6, cursor="hand2"
+        )
+        self.btn_glang_en.pack(side="left", padx=(0, 16))
+
+        self.btn_glang_import = tk.Button(
+            gl_row, command=self._import_custom_ru_pack,
+            bg=BG_CARD, fg=TEXT_MAIN, activebackground=BG_HOVER, activeforeground="#fff",
+            relief="flat", font=("Segoe UI", 9), padx=12, pady=6, cursor="hand2"
+        )
+        self.btn_glang_import.pack(side="left", padx=(0, 8))
+        self.btn_glang_reset = tk.Button(
+            gl_row, command=self._reset_custom_ru_pack,
+            bg=BG_CARD, fg="#e59898", activebackground=BG_HOVER, activeforeground="#fff",
+            relief="flat", font=("Segoe UI", 9), padx=10, pady=6, cursor="hand2"
+        )
+        self.btn_glang_reset.pack(side="left")
+
+        self.glang_status_lbl = tk.Label(cl_in, font=("Segoe UI", 9), bg=BG_PANEL, fg=OK_GREEN, anchor="w")
+        self.glang_status_lbl.pack(fill="x", pady=(6, 0))
+
+        # Card 3: Server Mods
+        c2 = tk.Frame(parent, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
+        c2.pack(fill="both", expand=True)
+        c2_in = tk.Frame(c2, bg=BG_PANEL)
+        c2_in.pack(fill="both", expand=True, padx=18, pady=12)
+        self.mods_title_lbl = tk.Label(c2_in, font=("Segoe UI", 11, "bold"), bg=BG_PANEL, fg=GOLD)
+        self.mods_title_lbl.pack(anchor="w", pady=(0, 6))
+        self.mods_text = tk.Text(c2_in, bg=BG_INPUT, fg=TEXT_MAIN, font=("Consolas", 10), relief="flat", state="disabled", padx=10, pady=8)
+        self.mods_text.pack(fill="both", expand=True)
+
+    # ------------------------------------------------------------------
+    # Footer Hero Play Bar
+    # ------------------------------------------------------------------
+    def _build_footer(self):
+        foot = tk.Frame(self.root, bg=BG_PANEL)
+        foot.pack(fill="x", side="bottom")
+        tk.Frame(self.root, bg=BORDER, height=1).pack(fill="x", side="bottom")
+
+        fi = tk.Frame(foot, bg=BG_PANEL)
+        fi.pack(fill="x", padx=24, pady=14)
+
+        self.status_bar = tk.Label(fi, font=("Segoe UI", 10), bg=BG_PANEL, fg=TEXT_MUTED, anchor="w")
+        self.status_bar.pack(side="left", fill="x", expand=True)
+
+        self.play_btn = tk.Button(
+            fi, command=self._on_play_clicked,
+            bg=GOLD, fg="#12100a", activebackground=GOLD_LIGHT, activeforeground="#000",
+            relief="flat", font=("Segoe UI", 12, "bold"), padx=38, pady=10, cursor="hand2"
+        )
+        self.play_btn.pack(side="right")
+
+    # ------------------------------------------------------------------
+    # i18n & Language Switching
+    # ------------------------------------------------------------------
+    def _set_ui_lang(self, lang: str):
+        self.lang = normalize_lang(lang)
+        self.cfg["language"] = self.lang
+        save_launcher_config(self.cfg)
+        self._apply_translations()
+        self._populate_server_table()
+        self._update_selected_banner()
+        self._refresh_client_status()
+        if self.current_page == "account":
+            self._render_account_page()
+        elif self.current_page == "client":
+            self._refresh_mods_view()
+
+    def _set_game_lang(self, glang: str):
+        self.game_lang = normalize_lang(glang)
+        self.cfg["game_language"] = self.game_lang
+        save_launcher_config(self.cfg)
+        self._refresh_game_lang_ui()
+
+    def _auto_refresh_label_for(self, sec: int) -> str:
+        return self._t("auto_off") if sec <= 0 else self._t("auto_sec", sec=sec)
+
+    def _apply_translations(self):
+        self.root.title(self._t("app_title_launcher"))
+        self.hdr_sub_lbl.config(text=self._t("subtitle_launcher"))
+
+        # Language toggle highlights
+        if self.lang == "ru":
+            self.btn_lang_ru.config(bg=GOLD, fg="#12100a")
+            self.btn_lang_en.config(bg=BG_CARD, fg=TEXT_MUTED)
+        else:
+            self.btn_lang_ru.config(bg=BG_CARD, fg=TEXT_MUTED)
+            self.btn_lang_en.config(bg=GOLD, fg="#12100a")
+
+        # Nav tabs
+        self.nav_btns["servers"].config(text=self._t("nav_servers"))
+        self.nav_btns["account"].config(text=self._t("nav_account"))
+        self.nav_btns["client"].config(text=self._t("nav_client"))
+
+        # Servers toolbar & headers
+        self.btn_add_srv.config(text=self._t("btn_add_srv"))
+        self.btn_del_srv.config(text=self._t("btn_del_srv"))
+        self.btn_refresh_srv.config(text=self._t("btn_refresh"))
+        self.auto_refresh_lbl.config(text=self._t("auto_refresh_lbl"))
+        vals = [self._auto_refresh_label_for(s) for s in AUTO_REFRESH_CHOICES]
+        self.auto_refresh_combo["values"] = vals
+        self.auto_refresh_var.set(self._auto_refresh_label_for(self.auto_refresh_sec))
+        self.btn_shop.config(text=self._t("btn_shop"))
+        self.btn_promo.config(text=self._t("btn_promo"))
+
+        col_titles = [
+            ("status", self._t("col_status"), "center"),
+            ("name", self._t("col_name"), "w"),
+            ("addr", self._t("col_addr"), "w"),
+            ("online", self._t("col_online"), "center"),
+            ("ping", self._t("col_ping"), "center"),
+            ("vip", self._t("col_vip"), "center"),
+            ("mods", self._t("col_mods"), "center"),
+        ]
+        for cid, txt, anc in col_titles:
+            self.tree.heading(cid, text=txt, anchor=anc)
+
+        # Client tab
+        self.cli_dir_lbl.config(text=self._t("cli_dir_title"))
+        self.btn_autofind.config(text=self._t("btn_autofind"))
+        self.btn_browse.config(text=self._t("btn_browse"))
+        self.btn_patch_1click.config(text=self._t("btn_patch_1click"))
+        self.btn_restore_bak.config(text=self._t("btn_restore_bak"))
+        self.btn_open_dir.config(text=self._t("btn_open_dir"))
+
+        self.glang_title_lbl.config(text=self._t("glang_title"))
+        self.glang_desc_lbl.config(text=self._t("glang_desc"))
+        self.btn_glang_ru.config(text=self._t("glang_ru_btn"))
+        self.btn_glang_en.config(text=self._t("glang_en_btn"))
+        self.btn_glang_import.config(text=self._t("glang_import_btn"))
+        self.btn_glang_reset.config(text=self._t("glang_reset_btn"))
+        self.mods_title_lbl.config(text=self._t("mods_title"))
+
+        self._refresh_game_lang_ui()
+
+        if not self._is_launching:
+            self.play_btn.config(text=self._t("btn_play"))
+            if self._last_refresh_ts:
+                self._set_refreshed_status()
+            else:
+                self.status_bar.config(text=self._t("status_ready"))
+
+    def _refresh_game_lang_ui(self):
+        self.glang_pill.config(
+            text=self._t("pill_game_lang_ru") if self.game_lang == "ru" else self._t("pill_game_lang_en"),
+            fg=GOLD_LIGHT if self.game_lang == "ru" else TEXT_MAIN,
+        )
+        if self.game_lang == "ru":
+            self.btn_glang_ru.config(bg="#2b2412", fg=GOLD_LIGHT, highlightbackground=GOLD, highlightthickness=1)
+            self.btn_glang_en.config(bg=BG_CARD, fg=TEXT_MUTED, highlightthickness=0)
+        else:
+            self.btn_glang_ru.config(bg=BG_CARD, fg=TEXT_MUTED, highlightthickness=0)
+            self.btn_glang_en.config(bg="#2b2412", fg=GOLD_LIGHT, highlightbackground=GOLD, highlightthickness=1)
+
+        loc = inspect_game_localization(self.game_dir_var.get().strip())
+        if self.game_lang == "en":
+            self.glang_status_lbl.config(text=self._t("glang_st_en"), fg=TEXT_MUTED)
+        elif loc["source"] == "custom":
+            self.glang_status_lbl.config(text="✓ " + self._t("glang_st_ru_custom", pack=loc["active_ru_pack"]), fg=OK_GREEN)
+        elif loc["source"] == "builtin":
+            self.glang_status_lbl.config(text="✓ " + self._t("glang_st_ru_builtin", pack=loc["active_ru_pack"]), fg=OK_GREEN)
+        else:
+            self.glang_status_lbl.config(text="● " + self._t("glang_st_ru_missing"), fg=WARN_AMBER)
+
+        if loc["has_custom"]:
+            self.btn_glang_reset.config(state="normal")
+        else:
+            self.btn_glang_reset.config(state="disabled")
+
+    def _import_custom_ru_pack(self):
+        gdir = self.game_dir_var.get().strip()
+        if not is_valid_game_dir(gdir):
+            messagebox.showwarning(self._t("dlg_nodir_title"), self._t("dlg_nodir_msg"))
+            return
+        src = filedialog.askopenfilename(
+            title=self._t("glang_import_title"),
+            filetypes=[("Total War Pack", "*.pack"), ("All files", "*.*")],
+        )
+        if not src:
+            return
+        try:
+            pack_name = install_external_ru_pack(gdir, src)
+            self._set_game_lang("ru")
+            messagebox.showinfo(self._t("glang_import_ok_title"), self._t("glang_import_ok_msg", pack=pack_name))
+        except Exception as ex:
+            messagebox.showerror(self._t("dlg_err_title"), self._t("glang_import_err", err=str(ex)))
+
+    def _reset_custom_ru_pack(self):
+        gdir = self.game_dir_var.get().strip()
+        if remove_external_ru_pack(gdir):
+            self._refresh_game_lang_ui()
+            messagebox.showinfo(self._t("dlg_done_title"), self._t("glang_reset_ok"))
+
+    # ------------------------------------------------------------------
+    # Server Browser & Periodic Auto-Refresh Logic
+    # ------------------------------------------------------------------
+    def _on_auto_refresh_changed(self, _ev=None):
+        idx = self.auto_refresh_combo.current()
+        if 0 <= idx < len(AUTO_REFRESH_CHOICES):
+            self.auto_refresh_sec = AUTO_REFRESH_CHOICES[idx]
+            self.cfg["auto_refresh_sec"] = self.auto_refresh_sec
+            save_launcher_config(self.cfg)
+            self._schedule_auto_refresh()
+            if self._last_refresh_ts and not self._is_launching:
+                self._set_refreshed_status()
+
+    def _schedule_auto_refresh(self):
+        if self._auto_timer_id:
+            try:
+                self.root.after_cancel(self._auto_timer_id)
+            except Exception:
+                pass
+            self._auto_timer_id = None
+        if self._closed or self.auto_refresh_sec <= 0:
+            return
+        self._auto_timer_id = self.root.after(self.auto_refresh_sec * 1000, self._on_auto_refresh_tick)
+
+    def _on_auto_refresh_tick(self):
+        self._auto_timer_id = None
+        if self._closed:
+            return
+        if not self._is_launching and self._refresh_in_flight <= 0:
+            self._refresh_all_servers(manual=False)
+        self._schedule_auto_refresh()
+
+    def _set_refreshed_status(self):
+        if self._is_launching:
+            return
+        if self.auto_refresh_sec > 0:
+            self.status_bar.config(
+                text=self._t("status_refreshed_auto", ts=self._last_refresh_ts, sec=self.auto_refresh_sec),
+                fg=TEXT_MUTED,
+            )
+        else:
+            self.status_bar.config(
+                text=self._t("status_refreshed", ts=self._last_refresh_ts),
+                fg=TEXT_MUTED,
+            )
+
+    def _get_selected_server(self) -> dict | None:
+        if not self.selected_key:
+            return None
+        for s in self.servers:
+            if f"{s['ip']}:{s['port']}" == self.selected_key:
+                return s
+        return None
+
+    def _populate_server_table(self):
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+        for s in self.servers:
+            skey = f"{s['ip']}:{s['port']}"
+            meta = self.server_meta_cache.get(skey)
+            if meta and meta.get("_online"):
+                st_txt = self._t("st_online")
+                name = meta.get("name") or s["name"]
+                online = f"{meta.get('online_players', 0)}/{meta.get('max_players', 200)}"
+                ping = self._t("ping_ms", ms=meta.get("_ping_ms", 0))
+                vip = f"x{meta.get('vip_multiplier', 1.5)}"
+                mods = str(meta.get("mods_count", 0))
+            elif meta is not None:
+                st_txt, name, online, ping, vip, mods = self._t("st_offline"), s["name"], "—", "—", "—", "—"
+            else:
+                st_txt, name, online, ping, vip, mods = self._t("st_probing"), s["name"], "—", "—", "—", "—"
+            self.tree.insert("", "end", iid=skey, values=(st_txt, name, skey, online, ping, vip, mods))
+
+        if self.selected_key and self.tree.exists(self.selected_key):
+            self.tree.selection_set(self.selected_key)
+
+    def _select_initial_server(self):
+        last = self.cfg.get("last_server")
+        if last and self.tree.exists(last):
+            self.selected_key = last
+        elif self.servers:
+            self.selected_key = f"{self.servers[0]['ip']}:{self.servers[0]['port']}"
+        if self.selected_key and self.tree.exists(self.selected_key):
+            self.tree.selection_set(self.selected_key)
+            self._update_selected_banner()
+
+    def _on_server_selected(self, _ev=None):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        self.selected_key = sel[0]
+        self.cfg["last_server"] = self.selected_key
+        save_launcher_config(self.cfg)
+        self._update_selected_banner()
+
+    def _update_selected_banner(self):
+        srv = self._get_selected_server()
+        if not srv:
+            self.srv_title_lbl.config(text=self._t("select_srv_hint"))
+            self.srv_motd_lbl.config(text=self._t("select_srv_sub"))
+            return
+        skey = f"{srv['ip']}:{srv['port']}"
+        meta = self.server_meta_cache.get(skey) or {}
+        if meta.get("_online"):
+            self.srv_title_lbl.config(
+                text=self._t(
+                    "srv_banner_online",
+                    name=meta.get("name", srv["name"]),
+                    skey=skey,
+                    online=meta.get("online_players", 0),
+                    battles=meta.get("active_battles", 0),
+                )
+            )
+            self.srv_motd_lbl.config(text=meta.get("motd", ""))
+        else:
+            self.srv_title_lbl.config(text=f"{srv['name']}   •   {skey}")
+            self.srv_motd_lbl.config(text=self._t("srv_offline_msg"))
+
+        sess = self.sessions.get(skey)
+        if sess and sess.get("token"):
+            vip = sess.get("vip") or {}
+            unit = "ч" if self.lang == "ru" else "h"
+            v_str = f" • VIP {vip.get('remaining_hours', 0)}{unit}" if vip.get("active") else ""
+            self.acc_pill.config(text=f"{sess.get('username')}{v_str}", fg=GOLD_LIGHT)
+        else:
+            self.acc_pill.config(text=self._t("pill_login"), fg=TEXT_MAIN)
+
+    def _refresh_all_servers(self, manual: bool = False):
+        if self._closed:
+            return
+        if manual and not self._is_launching:
+            self.status_bar.config(text=self._t("status_refreshing"), fg=TEXT_MUTED)
+
+        targets = list(self.servers)
+        self._refresh_in_flight = len(targets)
+
+        def _ping_one(s: dict):
+            skey = f"{s['ip']}:{s['port']}"
+            t0 = time.perf_counter()
+            code, data = http_json(f"http://{skey}/api/server/info", timeout=2.5)
+            ms = int((time.perf_counter() - t0) * 1000)
+            if code == 200 and isinstance(data, dict) and data.get("status") == "ok":
+                data["_online"] = True
+                data["_ping_ms"] = ms
+                self.server_meta_cache[skey] = data
+            else:
+                self.server_meta_cache[skey] = {"_online": False}
+            if not self._closed:
+                self.root.after(0, lambda k=skey, ok=(code == 200): self._after_ping_update(k, ok))
+
+        for s in targets:
+            threading.Thread(target=_ping_one, args=(s,), daemon=True).start()
+
+    def _after_ping_update(self, skey: str, was_online: bool):
+        if self._closed:
+            return
+        self._refresh_in_flight = max(0, self._refresh_in_flight - 1)
+        self._populate_server_table()
+        self._update_selected_banner()
+        if self.current_page == "client":
+            self._refresh_mods_view()
+        if self._refresh_in_flight == 0:
+            self._last_refresh_ts = time.strftime("%H:%M:%S")
+            self._set_refreshed_status()
+        if was_online and skey == self.selected_key and skey in self.sessions and self.sessions[skey].get("token"):
+            self._refresh_account_balance(silent=True)
+
+    def _add_server_dialog(self):
+        raw = simpledialog.askstring(self._t("dlg_add_title"), self._t("dlg_add_prompt"), parent=self.root)
+        if not raw:
+            return
+        raw = raw.strip().replace("http://", "").replace("https://", "").rstrip("/")
+        if ":" in raw:
+            ip, p_str = raw.rsplit(":", 1)
+            port = int(p_str) if p_str.isdigit() else 8000
+        else:
+            ip, port = raw, 8000
+        skey = f"{ip}:{port}"
+        if any(f"{s['ip']}:{s['port']}" == skey for s in self.servers):
+            messagebox.showinfo(self._t("dlg_exists_title"), self._t("dlg_exists_msg", skey=skey))
+            return
+        self.servers.append({"name": self._t("srv_generic", ip=ip), "ip": ip, "port": port})
+        save_servers(self.servers)
+        self.selected_key = skey
+        self._populate_server_table()
+        self._refresh_all_servers(manual=True)
+
+    def _delete_selected_server(self):
+        srv = self._get_selected_server()
+        if not srv:
+            return
+        if len(self.servers) <= 1:
+            messagebox.showwarning(self._t("dlg_del_title"), self._t("dlg_del_min"))
+            return
+        skey = f"{srv['ip']}:{srv['port']}"
+        self.servers = [s for s in self.servers if f"{s['ip']}:{s['port']}" != skey]
+        save_servers(self.servers)
+        self.selected_key = f"{self.servers[0]['ip']}:{self.servers[0]['port']}"
+        self._populate_server_table()
+        self._update_selected_banner()
+
+    # ------------------------------------------------------------------
+    # Store, Promo Code & Auth Logic
+    # ------------------------------------------------------------------
+    def _open_server_shop(self):
+        srv = self._get_selected_server()
+        if not srv:
+            return
+        skey = f"{srv['ip']}:{srv['port']}"
+        meta = self.server_meta_cache.get(skey) or {}
+        ext = str(meta.get("external_checkout_url") or "").strip()
+        url = ext if ext else f"http://{skey}/shop?lang={self.lang}"
+        webbrowser.open(url)
+
+    def _open_promo_dialog(self):
+        srv = self._get_selected_server()
+        if not srv:
+            return
+        skey = f"{srv['ip']}:{srv['port']}"
+        sess = self.sessions.get(skey)
+        if not sess or not sess.get("token"):
+            messagebox.showinfo(self._t("dlg_login_req_title"), self._t("dlg_login_req_msg"))
+            self._switch_page("account")
+            return
+        code = simpledialog.askstring(self._t("dlg_promo_title"), self._t("dlg_promo_prompt", name=srv["name"]), parent=self.root)
+        if not code or not code.strip():
+            return
+
+        def _work():
+            status, data = http_json(
+                f"http://{skey}/api/promo/redeem",
+                method="POST",
+                payload={"code": code.strip()},
+                headers={"X-Session-Token": sess["token"]},
+            )
+
+            def _done():
+                if status == 200 and data.get("status") == "ok":
+                    g = data.get("granted", {})
+                    if data.get("balances"):
+                        sess["balances"] = data["balances"]
+                        sess["vip"] = {"active": data["balances"].get("vip_active"), "remaining_hours": data["balances"].get("vip_remaining_hours")}
+                        save_sessions(self.sessions)
+                        self._update_selected_banner()
+                        if self.current_page == "account":
+                            self._render_account_page()
+                    messagebox.showinfo(
+                        self._t("dlg_promo_ok_title"),
+                        self._t(
+                            "dlg_promo_ok_msg",
+                            code=data.get("code"),
+                            gold=g.get("gold", 0),
+                            silver=g.get("silver", 0),
+                            fxp=g.get("free_xp", 0),
+                            vip=g.get("vip_days", 0),
+                        ),
+                    )
+                else:
+                    messagebox.showerror(self._t("dlg_promo_err_title"), data.get("message", self._t("dlg_promo_err_default")))
+
+            self.root.after(0, _done)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _do_auth(self, mode: str):
+        srv = self._get_selected_server()
+        if not srv:
+            return
+        skey = f"{srv['ip']}:{srv['port']}"
+        u = self.u_entry.get().strip()
+        p = self.p_entry.get()
+        if len(u) < 3 or len(p) < 3:
+            self.auth_msg.config(text=self._t("auth_short_err"), fg=ERR_RED)
+            return
+        self.auth_msg.config(text=self._t("auth_connecting"), fg=WARN_AMBER)
+
+        def _work():
+            status, data = http_json(f"http://{skey}/api/auth/{mode}", method="POST", payload={"username": u, "password": p})
+
+            def _done():
+                if status == 200 and data.get("status") == "ok":
+                    self.sessions[skey] = {
+                        "user_id": data.get("user_id"),
+                        "username": data.get("username"),
+                        "token": data.get("session_token") or data.get("auth_token"),
+                        "vip": data.get("vip") or {},
+                        "balances": data.get("balances") or {},
+                        "onboarding_seen": bool(data.get("onboarding_seen", False)),
+                    }
+                    save_sessions(self.sessions)
+                    self._update_selected_banner()
+                    self._render_account_page()
+                else:
+                    self.auth_msg.config(text=data.get("message") or self._t("auth_failed"), fg=ERR_RED)
+
+            self.root.after(0, _done)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _refresh_account_balance(self, silent: bool = False):
+        srv = self._get_selected_server()
+        if not srv:
+            return
+        skey = f"{srv['ip']}:{srv['port']}"
+        sess = self.sessions.get(skey)
+        if not sess or not sess.get("token"):
+            return
+
+        def _work():
+            status, data = http_json(f"http://{skey}/api/account/me", headers={"X-Session-Token": sess["token"]}, timeout=3.0)
+            if self._closed:
+                return
+            if status == 200 and data.get("status") == "ok":
+                sess["balances"] = data.get("balances") or {}
+                sess["vip"] = data.get("vip") or {}
+                sess["onboarding_seen"] = bool(data.get("onboarding_seen", False))
+                save_sessions(self.sessions)
+
+                def _upd():
+                    self._update_selected_banner()
+                    if self.current_page == "account":
+                        self._render_account_page()
+
+                self.root.after(0, _upd)
+            elif status == 401:
+                def _expired():
+                    self.sessions.pop(skey, None)
+                    save_sessions(self.sessions)
+                    self._update_selected_banner()
+                    if self.current_page == "account":
+                        self._render_account_page()
+                    if not silent:
+                        self.status_bar.config(text=self._t("session_expired_bar", skey=skey), fg=WARN_AMBER)
+
+                self.root.after(0, _expired)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _logout_selected(self):
+        srv = self._get_selected_server()
+        if not srv:
+            return
+        skey = f"{srv['ip']}:{srv['port']}"
+        self.sessions.pop(skey, None)
+        save_sessions(self.sessions)
+        self._update_selected_banner()
+        self._render_account_page()
+
+    # ------------------------------------------------------------------
+    # Client Finder, Auto-Patcher & Mods View
+    # ------------------------------------------------------------------
+    def _browse_game_dir(self):
+        chosen = filedialog.askdirectory(title=self._t("dlg_browse_title"))
+        if chosen:
+            self.game_dir_var.set(os.path.normpath(chosen))
+            self.cfg["game_dir"] = os.path.normpath(chosen)
+            save_launcher_config(self.cfg)
+            self._refresh_client_status()
+
+    def _auto_find_game_async(self, silent: bool = False):
+        self.patch_pill.config(text=self._t("pill_searching"), fg=WARN_AMBER)
+
+        def _work():
+            found = find_game_installations()
+
+            def _done():
+                if self._closed:
+                    return
+                if found:
+                    self.game_dir_var.set(found[0])
+                    self.cfg["game_dir"] = found[0]
+                    save_launcher_config(self.cfg)
+                    if not silent:
+                        messagebox.showinfo(self._t("dlg_found_title"), self._t("dlg_found_msg", path=found[0]))
+                elif not silent:
+                    messagebox.showwarning(self._t("dlg_not_found_title"), self._t("dlg_not_found_msg"))
+                self._refresh_client_status()
+
+            self.root.after(0, _done)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _refresh_client_status(self):
+        gdir = self.game_dir_var.get().strip()
+        st = inspect_client_patch_status(gdir)
+        if not st["valid"]:
+            self.patch_pill.config(text=self._t("pill_not_found"), fg=ERR_RED)
+        elif st["ready"]:
+            self.patch_pill.config(text=self._t("pill_ready"), fg=OK_GREEN)
+        else:
+            self.patch_pill.config(text=self._t("pill_need_patch"), fg=WARN_AMBER)
+
+        for w in self.client_checks_frame.winfo_children():
+            w.destroy()
+
+        items = [
+            ("Arena.exe + data/", st["valid"], self._t("chk_exe_ok") if st["valid"] else self._t("chk_exe_no")),
+            (
+                self._t("chk_dll_label"),
+                st["game_dll"] == "patched",
+                self._t("chk_dll_patched") if st["game_dll"] == "patched" else (self._t("chk_dll_vanilla") if st["game_dll"] == "vanilla" else st["game_dll"]),
+            ),
+            (
+                self._t("chk_comp_label"),
+                all(v == "installed" for v in st["companions"].values()),
+                self._t("chk_comp_val", ok=sum(1 for v in st["companions"].values() if v == "installed"), tot=len(COMPANION_FILES)),
+            ),
+            ("stack_config.json", st["stack_config"], self._t("chk_stack_ok") if st["stack_config"] else self._t("chk_stack_no")),
+        ]
+        for label, ok, detail in items:
+            row = tk.Frame(self.client_checks_frame, bg=BG_PANEL)
+            row.pack(fill="x", pady=1)
+            tk.Label(row, text=("✓" if ok else "●"), width=3, bg=BG_PANEL, fg=(OK_GREEN if ok else WARN_AMBER), font=("Segoe UI", 10, "bold")).pack(side="left")
+            tk.Label(row, text=f"{label}: ", bg=BG_PANEL, fg=TEXT_MAIN, font=("Segoe UI", 10, "bold")).pack(side="left")
+            tk.Label(row, text=detail, bg=BG_PANEL, fg=(OK_GREEN if ok else TEXT_MUTED), font=("Segoe UI", 10)).pack(side="left")
+
+        self._refresh_game_lang_ui()
+
+    def _patch_client_now(self):
+        gdir = self.game_dir_var.get().strip()
+        if not is_valid_game_dir(gdir):
+            messagebox.showerror(self._t("dlg_nodir_title"), self._t("dlg_nodir_msg"))
+            return
+        srv = self._get_selected_server() or {"ip": "127.0.0.1", "port": 8000}
+        try:
+            apply_client_patch(gdir, srv["ip"], int(srv["port"]))
+            self.cfg["game_dir"] = os.path.abspath(gdir)
+            save_launcher_config(self.cfg)
+            self._refresh_client_status()
+            messagebox.showinfo(self._t("dlg_patched_title"), self._t("dlg_patched_msg"))
+        except Exception as ex:
+            messagebox.showerror(self._t("dlg_patch_err_title"), str(ex))
+
+    def _restore_client_now(self):
+        gdir = self.game_dir_var.get().strip()
+        if not is_valid_game_dir(gdir):
+            return
+        if not messagebox.askyesno(self._t("dlg_restore_title"), self._t("dlg_restore_ask")):
+            return
+        try:
+            restore_vanilla_backup(gdir)
+            self._refresh_client_status()
+            messagebox.showinfo(self._t("dlg_done_title"), self._t("dlg_restore_ok"))
+        except Exception as ex:
+            messagebox.showerror(self._t("dlg_err_title"), str(ex))
+
+    def _open_game_folder(self):
+        gdir = self.game_dir_var.get().strip()
+        if os.path.isdir(gdir) and sys.platform == "win32":
+            os.startfile(gdir)
+
+    def _refresh_mods_view(self):
+        srv = self._get_selected_server()
+        self.mods_text.config(state="normal")
+        self.mods_text.delete("1.0", "end")
+        if not srv:
+            self.mods_text.insert("end", self._t("mods_select_srv"))
+        else:
+            skey = f"{srv['ip']}:{srv['port']}"
+            meta = self.server_meta_cache.get(skey) or {}
+            mods = meta.get("mods") or []
+            if not meta.get("_online"):
+                self.mods_text.insert("end", self._t("mods_offline", skey=skey))
+            elif not mods:
+                self.mods_text.insert("end", self._t("mods_none", skey=skey))
+            else:
+                self.mods_text.insert("end", self._t("mods_active", skey=skey, cnt=len(mods)))
+                kb_u = self._t("kb_unit")
+                for m in mods:
+                    kb = max(1, int(m.get("size", 0)) // 1024)
+                    self.mods_text.insert("end", f"  • {m['filename']}  (v{m.get('version', '1.0')}, {kb} {kb_u})\n")
+        self.mods_text.config(state="disabled")
+
+    # ------------------------------------------------------------------
+    # Launch Game (`▶ ИГРАТЬ` / `▶ PLAY`)
+    # ------------------------------------------------------------------
+    def _on_play_clicked(self):
+        srv = self._get_selected_server()
+        if not srv:
+            messagebox.showwarning(self._t("dlg_nosrv_title"), self._t("dlg_nosrv_msg"))
+            return
+        gdir = self.game_dir_var.get().strip()
+        if not is_valid_game_dir(gdir):
+            messagebox.showwarning(self._t("dlg_nogame_title"), self._t("dlg_nogame_msg"))
+            self._switch_page("client")
+            return
+
+        # 1. Verify client patch status
+        st = inspect_client_patch_status(gdir)
+        if not st["ready"]:
+            if messagebox.askyesno(self._t("dlg_need_patch_title"), self._t("dlg_need_patch_msg")):
+                try:
+                    apply_client_patch(gdir, srv["ip"], int(srv["port"]))
+                    self._refresh_client_status()
+                except Exception as ex:
+                    messagebox.showerror(self._t("dlg_patch_err_title"), str(ex))
+                    return
+            else:
+                return
+
+        # 2. Verify account login for selected server
+        skey = f"{srv['ip']}:{srv['port']}"
+        sess = self.sessions.get(skey)
+        if not sess or not sess.get("token"):
+            messagebox.showinfo(self._t("dlg_auth_title"), self._t("dlg_auth_msg", name=srv["name"]))
+            self._switch_page("account")
+            return
+
+        self._is_launching = True
+        self.play_btn.config(state="disabled", text=self._t("btn_connecting"))
+        self.status_bar.config(text=self._t("status_connecting", skey=skey), fg=WARN_AMBER)
+
+        def _launch_worker():
+            try:
+                code, res = http_json(
+                    f"http://{skey}/api/server/set_active_player",
+                    method="POST",
+                    payload={"token": sess["token"]},
+                    timeout=4.0,
+                )
+                if code == 401:
+                    def _reauth():
+                        self._is_launching = False
+                        self.sessions.pop(skey, None)
+                        save_sessions(self.sessions)
+                        self._update_selected_banner()
+                        self.play_btn.config(state="normal", text=self._t("btn_play"))
+                        self.status_bar.config(text=self._t("status_reauth"), fg=WARN_AMBER)
+                        self._switch_page("account")
+                        messagebox.showwarning(self._t("dlg_reauth_title"), self._t("dlg_reauth_msg", skey=skey))
+
+                    self.root.after(0, _reauth)
+                    return
+                if code != 200:
+                    raise RuntimeError(self._t("err_srv_unavail", skey=skey, msg=res.get("message", f"HTTP {code}")))
+
+                skip_welcome = bool(res.get("onboarding_seen", True))
+                mounted_mods = sync_server_mods(
+                    game_dir=gdir,
+                    server_ip=srv["ip"],
+                    server_port=int(srv["port"]),
+                    progress_cb=lambda m: self.root.after(0, lambda msg=m: self.status_bar.config(text=msg, fg=GOLD_LIGHT)),
+                    ui_lang=self.lang,
+                )
+
+                meta_srv = self.server_meta_cache.get(skey) or {}
+                voice_port = int(((meta_srv.get("ports") or {}).get("voice_udp")) or 55565)
+                gl_code = self.game_lang.upper()
+                self.root.after(0, lambda: self.status_bar.config(text=self._t("status_launching", lang=gl_code), fg=OK_GREEN))
+                launch_arena_client(
+                    game_dir=gdir,
+                    token=sess["token"],
+                    username=sess.get("username", "Commander"),
+                    server_ip=srv["ip"],
+                    server_port=int(srv["port"]),
+                    skip_welcome=skip_welcome,
+                    mod_packs=mounted_mods,
+                    voice_udp_port=voice_port,
+                    game_language=self.game_lang,
+                )
+
+                def _ok(m_cnt=len(mounted_mods)):
+                    self._is_launching = False
+                    self.play_btn.config(state="normal", text=self._t("btn_play"))
+                    self._refresh_game_lang_ui()
+                    mod_msg = self._t("status_mods_suffix", cnt=m_cnt) if m_cnt else ""
+                    self.status_bar.config(text=self._t("status_launched", skey=skey, lang=gl_code, mods=mod_msg), fg=OK_GREEN)
+
+                self.root.after(0, _ok)
+            except Exception as ex:
+                err_text = str(ex)
+
+                def _fail(msg=err_text):
+                    self._is_launching = False
+                    self.play_btn.config(state="normal", text=self._t("btn_play"))
+                    self.status_bar.config(text=self._t("status_launch_err", msg=msg), fg=ERR_RED)
+                    messagebox.showerror(self._t("dlg_launch_err_title"), msg)
+
+                self.root.after(0, _fail)
+
+        threading.Thread(target=_launch_worker, daemon=True).start()
+
+
+def main():
+    enable_high_dpi()
+    root = tk.Tk()
+    TWALauncherApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

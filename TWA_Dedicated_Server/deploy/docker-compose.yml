@@ -1,0 +1,32 @@
+services:
+  twa-server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: twa-dedicated-server
+    restart: unless-stopped
+    ports:
+      - "8000:8000/tcp"    # HTTP API, Game Data S3, /shop, /admin, /admin2, Webhooks
+      - "5222:5222/tcp"    # Dual XMPP (Notifications, Friends, Parties, Global Chat)
+      - "55563:55563/udp"  # Region Ping Echo
+      - "55564:55564/tcp"  # Lockstep Battle Relay (CAReconn01)
+      - "55565:55565/udp"  # Built-in Voice Chat Relay (TWAV)
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - TWA_BIND_HOST=0.0.0.0
+      - TWA_PUBLIC_HOST=${TWA_PUBLIC_HOST:-auto}
+      - TWA_SERVER_NAME=${TWA_SERVER_NAME:-Total War Arena Dedicated Server}
+      - TWA_ADMIN_KEY=${TWA_ADMIN_KEY:-CHANGE_ME_ADMIN_SECRET_KEY}
+      - TWA_WEBHOOK_SECRET=${TWA_WEBHOOK_SECRET:-CHANGE_ME_WEBHOOK_HMAC_SECRET}
+    volumes:
+      - twa_persist:/app/persist
+      - ../server/mods:/app/server/mods
+      - ../server/plugins:/app/server/plugins
+      - ../server/server_config.json:/app/server/server_config.json
+      - ../server/shop_config.json:/app/server/shop_config.json
+      - ../server/economy_config.json:/app/server/economy_config.json
+
+volumes:
+  twa_persist:

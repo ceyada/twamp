@@ -1,0 +1,643 @@
+"""
+Standalone Cross-Platform Dedicated Server Self-Check (`server/tests/test_server_selfcheck.py`)
+
+Run on Linux, Docker, macOS, or Windows with:
+    python server/tests/test_server_selfcheck.py
+
+Verifies all core server subsystems in complete isolation (temporary SQLite DB, ephemeral ports):
+  - Game Data S3 JSONs + Shop Runtime Overlay (`packages.json`, `catalogue.json`, `live.versions.json`)
+  - Account Registration / Login / Profile / Hangar Progression (`/event/` VIP, Commanders, Tier 3 Units)
+  - Dual XMPP + Party + Custom Lobby (`CACUGS`) + 2-Player PvP Matchmaking (`CAMM`)
+  - UDP Ping + 2-Client `CAReconn01` Lockstep Battle Relay + CASA Rewards
+  - Web Store (`/shop`), Web Admin Panel (`/admin`), Admin API, Promo Codes & HMAC/YooKassa Webhooks
+"""
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import os
+import struct
+import sys
+import tempfile
+import time
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+from aiohttp import ClientSession, web
+from server.app import create_app
+from server.config import get_catalog_meta, load_server_config
+import server.db.database as db_mod
+from server.db.database import ArenaDatabase
+from server.relay_server import CARECONN_MAGIC, PROTOCOL_MESSAGE_VERSION, BattleRelayServer
+from server.voice_server import (
+    HDR_FMT,
+    OP_AUDIO,
+    OP_GET_SPEAKERS,
+    OP_JOIN,
+    OP_JOIN_ACK,
+    OP_LEAVE,
+    OP_MEMBERS,
+    OP_SPEAKERS,
+    VOICE_MAGIC,
+    VoiceRelayServer,
+)
+from server.xmpp_server import DualXmppServer
+
+
+async def xmpp_bind(port: int, uid: str, tok: str, res: str):
+    r, w = await asyncio.open_connection("127.0.0.1", port)
+    w.write(b"<?xml version='1.0'?><stream:stream to='127.0.0.1' xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams' version='1.0'>")
+    await w.drain()
+    await r.read(4096)
+    b64 = base64.b64encode(f"\x00{uid}\x00{tok}".encode()).decode()
+    w.write(f"<auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' mechanism='PLAIN'>{b64}</auth>".encode())
+    await w.drain()
+    assert b"<success" in (await r.read(4096))
+    w.write(b"<stream:stream to='127.0.0.1' xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams' version='1.0'>")
+    await w.drain()
+    await r.read(4096)
+    w.write(f"<iq type='set' id='b1'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'><resource>{res}</resource></bind></iq>".encode())
+    await w.drain()
+    assert f"{uid}@127.0.0.1/{res}".encode() in (await r.read(4096))
+    return r, w
+
+
+async def relay_read_inner(reader: asyncio.StreamReader) -> tuple[int, bytes]:
+    while True:
+        hdr = struct.unpack("<H", await reader.readexactly(2))[0]
+        if hdr == 0:
+            continue
+        data = await reader.readexactly(hdr)
+        mid, tlen = struct.unpack_from("<BH", data, 0)
+        return mid, data[3:tlen]
+
+
+async def relay_send_inner(writer: asyncio.StreamWriter, mid: int, payload: bytes = b""):
+    inner = struct.pack("<BH", mid, 3 + len(payload)) + payload
+    writer.write(struct.pack("<H", len(inner)) + inner)
+    await writer.drain()
+
+
+async def main():
+    tmp = tempfile.mkdtemp(prefix="twa_selfcheck_")
+    db_mod.db = ArenaDatabase(db_path=os.path.join(tmp, "selfcheck.db"))
+
+    import server.xmpp_server as xmpp_mod
+    import server.handlers.auth_handler as auth_mod
+    import server.handlers.profile_handler as prof_mod
+    import server.handlers.mm_party_handler as mm_mod
+    import server.handlers.custom_battle_handler as cb_mod
+    import server.handlers.casa_handler as casa_mod
+    import server.handlers.replays_leaderboard_handler as rl_mod
+    import server.handlers.monetization_handler as mon_mod
+
+    for m in (xmpp_mod, auth_mod, prof_mod, mm_mod, cb_mod, casa_mod, rl_mod, mon_mod):
+        m.db = db_mod.db
+
+    http_port, xmpp_port, udp_port, relay_port, voice_port = 18090, 15232, 55663, 55664, 55665
+    xmpp = DualXmppServer(bind_host="127.0.0.1", port=xmpp_port)
+    relay = BattleRelayServer(bind_host="127.0.0.1", udp_port=udp_port, tcp_port=relay_port, tick_interval_ms=50)
+    voice = VoiceRelayServer(bind_host="127.0.0.1", udp_port=voice_port)
+    app = create_app(xmpp_server=xmpp, relay_server=relay, voice_server=voice)
+
+    await xmpp.start()
+    await relay.start()
+    await voice.start()
+    await app["matchmaker"].start()
+
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", http_port).start()
+    base = f"http://127.0.0.1:{http_port}"
+
+    try:
+        async with ClientSession() as http:
+            # 1. Health, S3 Game Data & Catalog
+            async with http.get(f"{base}/healthcheck") as r:
+                assert r.status == 200
+            meta = get_catalog_meta()
+            assert len(meta["commanders"]) == 25 and len(meta["units"]) == 317
+            async with http.get(f"{base}/twa-game-data.local/packages.json") as r:
+                pkgs = await r.json()
+                assert len(pkgs) >= 5
+            print("[OK 1/9] Game Data S3 & Shop Runtime Overlay")
+
+            # 2. Register + Profile + VIP Purchase + Missions
+            async with http.post(f"{base}/api/auth/register", json={"username": "SelfTest1", "password": "pw1"}) as r:
+                p1 = await r.json()
+                tok1 = p1["auth_token"]
+            async with http.post(f"{base}/api/auth/register", json={"username": "SelfTest2", "password": "pw2"}) as r:
+                p2 = await r.json()
+                tok2 = p2["auth_token"]
+            async with http.post(
+                f"{base}/event/",
+                json={"headers": {"user_id": "10001", "key": tok1}, "events": [{"po": "purchase_premium_account_1_day", "parent_id": 0, "po_quantity": 1}]},
+            ) as r:
+                ev = await r.json()
+                assert ev["result"] == "ok"
+                prem_id = int(meta["currencies"]["premium_one_minute"])
+                assert any(e["receiving_item_id"] == prem_id and e["receiving_quantity"] == 1440 for e in ev["events"])
+            async with http.post(f"{base}/v3/missions", json={"headers": {"user_id": "10001", "key": tok1}}) as r:
+                ms = await r.json()
+                assert len(ms["new_state"]["active"]) == 4
+            print("[OK 2/9] Accounts, VIP (+1d = 1440m), Profile & Daily Missions")
+
+            # 3. XMPP + Custom Battle + PvP Matchmaking
+            n1_r, n1_w = await xmpp_bind(xmpp_port, "10001", tok1, "twa_notifications")
+            n2_r, n2_w = await xmpp_bind(xmpp_port, "10002", tok2, "twa_notifications")
+            async with http.post(f"{base}/v8/matchmake", json={"headers": {"key": tok1}, "game_mode": "pvp"}) as r:
+                assert (await r.json())["status"] == "in_mm"
+            async with http.post(f"{base}/v8/matchmake", json={"headers": {"key": tok2}, "game_mode": "pvp"}) as r:
+                assert (await r.json())["status"] == "in_mm"
+            async with http.post(f"{base}/force_queue", json={"headers": {"key": tok1}}) as r:
+                assert (await r.json())["result"] == "ok"
+            async with http.post(f"{base}/check", json={"headers": {"key": tok1}}) as r:
+                chk = await r.json()
+                assert chk["status"] == "battle_ready"
+            print("[OK 3/9] Dual XMPP & 2-Player PvP Matchmaking")
+
+            # 4. CAReconn01 Battle Relay Handshake
+            rr, rw = await asyncio.open_connection("127.0.0.1", relay.tcp_port)
+            rw.write(CARECONN_MAGIC + struct.pack("<BQQIQ", 0, 1, 2, 0, 0))
+            await rw.drain()
+            assert (await rr.readexactly(17))[0] == 0
+            mid, pay = await relay_read_inner(rr)
+            assert mid == 0x0D and struct.unpack("<I", pay)[0] == PROTOCOL_MESSAGE_VERSION
+            rw.close()
+            n1_w.close()
+            n2_w.close()
+            print("[OK 4/9] TCP CAReconn01 Lockstep Battle Relay")
+
+            # 5. Monetization, Admin API, Promo Codes & HMAC Webhook
+            mcfg = load_server_config().get("monetization") or {}
+            adm_k = mcfg["admin_api_key"]
+            wh_s = mcfg["webhook_secret"]
+            async with http.get(f"{base}/shop") as r:
+                assert r.status == 200
+            async with http.get(f"{base}/admin") as r:
+                assert r.status == 200
+            async with http.post(
+                f"{base}/api/admin/promos",
+                headers={"X-Admin-Key": adm_k},
+                json={"code": "SELFCHECK", "gold": 500, "vip_days": 1, "max_uses": 5},
+            ) as r:
+                assert r.status == 200
+            async with http.post(f"{base}/api/promo/redeem", headers={"X-Session-Token": tok1}, json={"code": "SELFCHECK"}) as r:
+                assert r.status == 200 and (await r.json())["granted"]["gold"] == 500
+            pl = json.dumps({"tx_id": "sc_1", "user": "SelfTest1", "product_id": "gold_1000"}).encode()
+            sig = hmac.new(wh_s.encode(), pl, hashlib.sha256).hexdigest()
+            async with http.post(f"{base}/api/webhooks/donate", data=pl, headers={"Content-Type": "application/json", "X-Webhook-Signature": sig}) as r:
+                assert r.status == 200 and (await r.json())["granted"]["gold"] == 1000
+            print("[OK 5/9] Web Store, Admin Panel, Promo Codes & HMAC Webhooks")
+
+            # 6. XMPP vjud. Player Search + Bidirectional Friend Roster + MUC + 2-Client UDP Voice Relay!
+            c1_r, c1_w = await xmpp_bind(xmpp_port, "10001", tok1, "chat")
+            c2_r, c2_w = await xmpp_bind(xmpp_port, "10002", tok2, "chat")
+
+            # 6a. vjud. player search (Add Friend search box!)
+            c1_w.write(
+                b"<iq type='set' id='s1' to='vjud.127.0.0.1'><query xmlns='jabber:iq:search'>"
+                b"<x xmlns='jabber:x:data' type='submit'><field var='nick'><value>SelfTest2</value></field></x>"
+                b"</query></iq>"
+            )
+            await c1_w.drain()
+            s_resp = (await asyncio.wait_for(c1_r.read(8192), timeout=2.0)).decode("utf-8")
+            assert "10002@127.0.0.1" in s_resp and "SelfTest2#10002" in s_resp, f"vjud search failed: {s_resp}"
+
+            # 6b. Friend add -> bidirectional roster push + live online presence on BOTH clients!
+            c1_w.write(b"<presence to='10002@127.0.0.1' type='subscribe'/>")
+            await c1_w.drain()
+            r1 = (await asyncio.wait_for(c1_r.read(8192), timeout=2.0)).decode("utf-8")
+            r2 = (await asyncio.wait_for(c2_r.read(8192), timeout=2.0)).decode("utf-8")
+            assert "subscription=\"both\"" in r1 and "10002@127.0.0.1" in r1
+            assert "subscription=\"both\"" in r2 and "10001@127.0.0.1" in r2
+
+            # 6c. 2-Client UDP Voice Relay (`OP_JOIN` -> `OP_AUDIO` forwarding -> `OP_SPEAKERS` -> `OP_LEAVE`)
+            loop = asyncio.get_running_loop()
+            vq1: asyncio.Queue[bytes] = asyncio.Queue()
+            vq2: asyncio.Queue[bytes] = asyncio.Queue()
+
+            class _VClient(asyncio.DatagramProtocol):
+                def __init__(self, q):
+                    self.q = q
+                def datagram_received(self, data, addr):
+                    self.q.put_nowait(data)
+
+            vt1, _ = await loop.create_datagram_endpoint(lambda: _VClient(vq1), remote_addr=("127.0.0.1", voice.udp_port))
+            vt2, _ = await loop.create_datagram_endpoint(lambda: _VClient(vq2), remote_addr=("127.0.0.1", voice.udp_port))
+            room_id = 424242
+            vt1.sendto(struct.pack(HDR_FMT, VOICE_MAGIC, OP_JOIN, room_id, 10001))
+            vt2.sendto(struct.pack(HDR_FMT, VOICE_MAGIC, OP_JOIN, room_id, 10002))
+            await asyncio.sleep(0.15)
+            # Drain join acks / members
+            saw_members_2 = False
+            while not vq2.empty():
+                p = vq2.get_nowait()
+                if p[4] == OP_MEMBERS:
+                    cnt = struct.unpack_from("<H", p, 9)[0]
+                    if cnt == 2:
+                        saw_members_2 = True
+            assert saw_members_2, "Voice room did not report 2 members!"
+
+            # Player 1 speaks -> Player 2 receives forwarded audio + OP_SPEAKERS reports uid=10001!
+            audio_pkt = struct.pack(HDR_FMT, VOICE_MAGIC, OP_AUDIO, room_id, 10001) + struct.pack("<IH", 1, 85) + b"\x7f" * 320
+            vt1.sendto(audio_pkt)
+            rx_audio = await asyncio.wait_for(vq2.get(), timeout=2.0)
+            assert rx_audio == audio_pkt, "Voice audio packet was not forwarded cleanly!"
+
+            vt2.sendto(struct.pack(HDR_FMT, VOICE_MAGIC, OP_GET_SPEAKERS, room_id, 10002))
+            sp_pkt = await asyncio.wait_for(vq2.get(), timeout=2.0)
+            assert sp_pkt[4] == OP_SPEAKERS and struct.unpack_from("<H", sp_pkt, 9)[0] == 1
+            assert struct.unpack_from("<Q", sp_pkt, 11)[0] == 10001
+
+            vt1.sendto(struct.pack(HDR_FMT, VOICE_MAGIC, OP_LEAVE, room_id, 10001))
+            vt2.sendto(struct.pack(HDR_FMT, VOICE_MAGIC, OP_LEAVE, room_id, 10002))
+            vt1.close()
+            vt2.close()
+            c1_w.close()
+            c2_w.close()
+            print("[OK 6/9] XMPP vjud. Friend Search, Bidirectional Roster & 2-Client UDP Voice Relay")
+
+            # 7. Hangar Progression, Squad REPLACE (10-event batch), Equipment, Commander Switch,
+            #    Portraits, Unit Dyes, Consumables, Ability Reset & S3 `user-storage`/`carpg-replays`!
+            # 7a. Verify full profile & find Germanicus + Pedites squad records
+            async with http.post(f"{base}/profile/", json={"headers": {"user_id": "10001", "key": tok1}}) as r:
+                prof0 = await r.json()
+                assert prof0["result"] == "ok"
+                recs0 = prof0["profile"]["profile_records"]
+                germ_uid = int(meta["commanders"]["rom_germanicus"]["uid"])
+                ped_uid1 = int(meta["units"]["rom_pedites"]["uid1"])
+                tir_uid1 = int(meta["units"]["rom_tirones"]["uid1"])
+                germ_rec = next(x[2] for x in recs0 if x[0] == 0 and x[1] == germ_uid)
+                ped_sqs = [x[2] for x in recs0 if x[0] == germ_rec and x[1] == ped_uid1]
+                assert len(ped_sqs) == 3, f"Expected 3 Pedites in Germanicus squad, got {ped_sqs}"
+                slot1_id = ped_sqs[0]
+                slot1_children = [x for x in recs0 if x[0] == slot1_id]
+                assert len(slot1_children) >= 7
+
+            # 7b. Exact 10-event Squad REPLACE batch (`Pedites -> Tirones` via faction POs + unequip_ability!)
+            uid2_ped = int(meta["units"]["rom_pedites"]["uid2"])
+            uid2_rec = next(x[2] for x in slot1_children if x[1] == uid2_ped)
+            replace_events = [
+                {"parent_id": slot1_id, "po": "unequip_ability_rom_peditesunit_jab", "po_quantity": 1},
+                {"parent_id": slot1_id, "po": "unequip_ability_rom_peditesunit_light_pila_1", "po_quantity": 1},
+                {"parent_id": slot1_id, "po": "refund_cost_rom_rome_rom_pedites", "po_quantity": 100, "receiving_instance_id": uid2_rec},
+                {"parent_id": slot1_id, "po": "unequip_rom_pedites_no_helmet", "po_quantity": 1},
+                {"parent_id": slot1_id, "po": "unequip_rom_pedites_no_greaves_roman", "po_quantity": 1},
+                {"parent_id": slot1_id, "po": "unequip_rom_pedites_rom_tunic_ragged", "po_quantity": 1},
+                {"parent_id": slot1_id, "po": "unequip_rom_pedites_rom_scutum_republican_worn", "po_quantity": 1},
+                {"parent_id": slot1_id, "po": "unequip_rom_pedites_rom_gladius_battle_scarred", "po_quantity": 1},
+                {"parent_id": germ_rec, "po": "unequip_rom_rome_rom_pedites", "po_quantity": 1, "receiving_instance_id": slot1_id},
+                {"parent_id": germ_rec, "po": "equip_rom_rome_rom_tirones", "po_quantity": 1},
+            ]
+            async with http.post(f"{base}/event/", json={"headers": {"user_id": "10001", "key": tok1}, "events": replace_events}) as r:
+                rep_res = await r.json()
+                assert rep_res["result"] == "ok"
+            async with http.post(f"{base}/profile/", json={"headers": {"user_id": "10001", "key": tok1}}) as r:
+                recs1 = (await r.json())["profile"]["profile_records"]
+                sq_after = [x[1] for x in recs1 if x[0] == germ_rec and x[1] in (ped_uid1, tir_uid1)]
+                assert sq_after.count(tir_uid1) == 1 and sq_after.count(ped_uid1) == 2, f"Squad replace failed: {sq_after}"
+
+            # 7c. Equipment Unlock + Buy + Auto-Equip (`Worn Gladius`), Consumable Buy + Refund, Unit Dye Buy (`Argos`)
+            async with http.post(
+                f"{base}/event/",
+                json={
+                    "headers": {"user_id": "10001", "key": tok1},
+                    "events": [
+                        {"parent_id": 0, "po": "unlock_rom_gladius_worn_unit_xp_cents", "po_quantity": 1},
+                        {"parent_id": 0, "po": "purchase_rom_pedites_rom_gladius_worn", "po_quantity": 1},
+                        {"parent_id": 0, "po": "purchase_colour_pack_argos", "po_quantity": 1},
+                        {"parent_id": 0, "po": "purchase_consumable_con_acrid_smoke_1silver_cents", "po_quantity": 2},
+                        {"parent_id": 0, "po": "refund_consumable_con_acrid_smoke_1silver_cents", "po_quantity": 1},
+                    ],
+                },
+            ) as r:
+                assert (await r.json())["result"] == "ok"
+
+            # 7d. Buy Julius Caesar + Switch Active Commander + Equip Elephant Portrait + Persist across `/profile/`
+            async with http.post(
+                f"{base}/event/",
+                json={"headers": {"user_id": "10001", "key": tok1}, "events": [{"parent_id": 0, "po": "purchase_rom_caesar_free_xp_cents", "po_quantity": 1}]},
+            ) as r:
+                assert (await r.json())["result"] == "ok"
+            async with http.post(f"{base}/profile/", json={"headers": {"user_id": "10001", "key": tok1}}) as r:
+                recs2 = (await r.json())["profile"]["profile_records"]
+                caesar_uid = int(meta["commanders"]["rom_caesar"]["uid"])
+                caesar_rec = next(x[2] for x in recs2 if x[0] == 0 and x[1] == caesar_uid)
+            elephant_uid = int(meta["portraits"][5]["uid"])
+            async with http.post(
+                f"{base}/profile/",
+                json={
+                    "headers": {"user_id": "10001", "key": tok1},
+                    "active_commander": caesar_rec,
+                    "active_title": elephant_uid,
+                },
+            ) as r:
+                p_upd = await r.json()
+                pmap = {p[0]: p[3] for p in p_upd["profile"]["properties"]}
+                assert pmap["active_commander"] == caesar_rec and pmap["active_title"] == elephant_uid
+
+            # 7e. AWS S3 `user-storage` & `carpg-replays` PUT/GET/HEAD + Catalogue cosmetic & premium-unit checks
+            blob = struct.pack("<II", 1, 0) + b"\x00" * 16
+            async with http.put(f"{base}/user-storage/10001/blob", data=blob) as r:
+                assert r.status == 200
+            async with http.get(f"{base}/user-storage/10001/blob") as r:
+                assert r.status == 200 and (await r.read()) == blob
+            async with http.get(f"{base}/twa-game-data.local/catalogue.json") as r:
+                cat_live = await r.json()
+                po_map = {p["id"]: p for p in cat_live["purchase_options"]}
+                po_ids = set(po_map.keys())
+                assert "equip_rom_rome_rom_tirones" in po_ids and "unequip_rom_rome_rom_pedites" in po_ids
+                assert "unequip_ability_rom_peditesunit_jab" in po_ids and "refund_consumable_con_acrid_smoke_1silver_cents" in po_ids
+                assert "unlock_rom_pre_auxilia_palatina_unit_xp_cents" not in po_ids  # No bogus FREE on Premium Units!
+                scenes_vis = [p for p in cat_live["purchase_options"] if p["id"].startswith("purchase_scene") and p.get("metadata", {}).get("display_in_shop")]
+                assert len(scenes_vis) >= 12
+                # Verify authentic non-placeholder Tier I-X economy prices (no NetEase 100-cent placeholders!)
+                assert po_map["tier_2_rom_germanicus_cxp"]["currency_quantity"] == 80000
+                assert po_map["tier_3_rom_germanicus_cxp"]["currency_quantity"] == 220000
+                assert po_map["unlock_rom_milites_unit_xp_cents"]["currency_quantity"] == 40000
+                assert po_map["unlock_rom_accensi_unit_xp_cents"]["currency_quantity"] == 120000
+                assert po_map["unlock_rom_hastati_unit_xp_cents"]["currency_quantity"] == 350000
+                assert po_map["purchase_rom_pedites_rom_gladius_worn"]["currency_quantity"] == 40000
+                assert po_map["convert_unit_xp_cents_to_free_xp_cents_gold"]["currency_quantity"] == 4
+            async with http.get(f"{base}/twa-game-data.local/mappings.json") as r:
+                mp_live = await r.json()
+                child_links = mp_live["purchase_option_children"][0]["children"]
+                assert any(
+                    l["parent_purchase_option"] == "convert_unit_xp_cents_to_free_xp_cents"
+                    and l["purchase_option"] == "convert_unit_xp_cents_to_free_xp_cents_gold"
+                    for l in child_links
+                ), "Missing XP conversion parent->child PO link in mappings.json!"
+            print("[OK 7/9] Squad REPLACE, Equipment, Caesar Switch, Portraits, Dyes, Consumables & Authentic Prices")
+
+            # 8. Commander Tier I->III paired `/event/` deltas (burn_effect unlock!), Ability Upgrade & Reset,
+            #    Unit Tier I->IV progression (`convert_free_xp_cents_to_unit_xp_cents`), XP Conversion (25+1->25),
+            #    Background Purchase, Silver Conversion & Legacy Profile Auto-Heal!
+            # 8a. Give player 1 enough Free XP & Silver & Gold to exercise full progression cleanly
+            db_mod.db.grant_player_rewards(10001, silver=500000, gold=5000, free_xp=50000)
+
+            # 8b. Commander Tier I -> II -> III with paired spend+receive `/event/` deltas (exact wire flow of `Arena.exe`!)
+            cxp_id = int(meta["currencies"]["commander_xp_cents"])
+            fxp_id = int(meta["currencies"]["free_xp_cents"])
+            tp_uid = int(meta["commanders"]["rom_germanicus"]["tp_uid"])
+            for tier_po, expected_cxp in (
+                ("tier_2_rom_germanicus_cxp", 80000),
+                ("tier_3_rom_germanicus_cxp", 220000),
+            ):
+                # Step 1: Client converts Free XP -> Commander XP (triggers `commander_exp_bar` burn_effect!)
+                async with http.post(
+                    f"{base}/event/",
+                    json={
+                        "headers": {"user_id": "10001", "key": tok1},
+                        "events": [
+                            {"parent_id": germ_rec, "po": "convert_free_xp_cents_to_commander_xp_cents", "po_quantity": expected_cxp // 100},
+                        ],
+                    },
+                ) as r:
+                    c_res = await r.json()
+                    assert c_res["result"] == "ok"
+                    # `commander_exp_bar::on_events` (`0x10e109f0`) requires currency_quantity > 0 AND receiving_item_id == cxp_id in SAME event!
+                    assert any(
+                        e.get("receiving_item_id") == cxp_id and e.get("currency_quantity", 0) > 0
+                        for e in c_res["events"]
+                    ), f"Missing paired cxp delta for {tier_po}: {c_res['events']}"
+                # Step 2: Client unlocks the Commander Tier (grants tier record + base abilities + root cat-23 TP!)
+                async with http.post(
+                    f"{base}/event/",
+                    json={
+                        "headers": {"user_id": "10001", "key": tok1},
+                        "events": [
+                            {"parent_id": germ_rec, "po": tier_po, "po_quantity": 1},
+                        ],
+                    },
+                ) as r:
+                    assert (await r.json())["result"] == "ok"
+            # Verify `cat 23` Talent Points are on ROOT (`parent_id == 0`) with 6 TP (2 from Tier II + 4 from Tier III)!
+            async with http.post(f"{base}/profile/", json={"headers": {"user_id": "10001", "key": tok1}}) as r:
+                recs_tp = (await r.json())["profile"]["profile_records"]
+                tp_rows = [x for x in recs_tp if x[0] == 0 and x[1] == tp_uid]
+                assert len(tp_rows) == 1 and tp_rows[0][3] == 6, f"Expected 6 TP at parent_id=0, got {tp_rows}"
+
+            # 8c. Multi-level Ability Upgrade + Full `refund_ability_*` Reset back to 6 TP!
+            ab_node = meta["commander_abilities"]["rom_germanicus"][0]
+            ab_key = ab_node["ability_key"]
+            async with http.post(
+                f"{base}/event/",
+                json={
+                    "headers": {"user_id": "10001", "key": tok1},
+                    "events": [
+                        {"parent_id": germ_rec, "po": f"unlock_ability_{ab_key}_2", "po_quantity": 1},
+                        {"parent_id": germ_rec, "po": f"refund_ability_{ab_key}_2", "po_quantity": 1},
+                    ],
+                },
+            ) as r:
+                assert (await r.json())["result"] == "ok"
+            async with http.post(f"{base}/profile/", json={"headers": {"user_id": "10001", "key": tok1}}) as r:
+                recs_tp2 = (await r.json())["profile"]["profile_records"]
+                tp_after = next(x[3] for x in recs_tp2 if x[0] == 0 and x[1] == tp_uid)
+                assert tp_after == 6, f"Ability refund did not restore TP to 6 (got {tp_after})"
+
+            # 8d. Unit Tier I -> II -> III (`Pedites -> Milites -> Accensi`) & verify zero bogus root `unit_xp_cents`!
+            async with http.post(
+                f"{base}/event/",
+                json={
+                    "headers": {"user_id": "10001", "key": tok1},
+                    "events": [
+                        {"parent_id": 0, "po": "unlock_rom_milites_unit_xp_cents", "po_quantity": 1},
+                        {"parent_id": 0, "po": "unlock_rom_accensi_unit_xp_cents", "po_quantity": 1},
+                    ],
+                },
+            ) as r:
+                assert (await r.json())["result"] == "ok"
+            uxp_id = int(meta["currencies"]["unit_xp_cents"])
+            async with http.post(f"{base}/profile/", json={"headers": {"user_id": "10001", "key": tok1}}) as r:
+                recs_u = (await r.json())["profile"]["profile_records"]
+                assert not any(x[0] == 0 and x[1] == uxp_id and x[3] > 0 for x in recs_u), "Found bogus root unit_xp_cents row!"
+                acc_uid1 = int(meta["units"]["rom_accensi"]["uid1"])
+                assert any(x[0] == 0 and x[1] == acc_uid1 and x[3] > 0 for x in recs_u), "Tier III Accensi not unlocked!"
+
+            # 8e. Authentic XP Conversion (`500 Unit XP + 20 Gold -> 500 Free XP`), Background & Silver Conversion!
+            tir_root = next(x[2] for x in recs_u if x[0] == 0 and x[1] == tir_uid1)
+            tir_uxp_rec = next(x[2] for x in recs_u if x[0] == tir_root and x[1] == uxp_id)
+            gold_id = int(meta["currencies"]["gold_cents"])
+            sil_id = int(meta["currencies"]["silver_cents"])
+            gold_before = next(x[3] for x in recs_u if x[0] == 0 and x[1] == gold_id)
+            fxp_before = next(x[3] for x in recs_u if x[0] == 0 and x[1] == fxp_id)
+            async with http.post(
+                f"{base}/event/",
+                json={
+                    "headers": {"user_id": "10001", "key": tok1},
+                    "events": [
+                        {"parent_id": 0, "po": "convert_unit_xp_cents_to_free_xp_cents", "po_quantity": 500, "currency_instance_id": tir_uxp_rec},
+                        {"parent_id": 0, "po": "convert_gold_cents_to_silver_cents", "po_quantity": 10},
+                        {"parent_id": 0, "po": "purchase_scenecarthage_city", "po_quantity": 1},
+                    ],
+                },
+            ) as r:
+                assert (await r.json())["result"] == "ok"
+            async with http.post(f"{base}/profile/", json={"headers": {"user_id": "10001", "key": tok1}}) as r:
+                recs_f = (await r.json())["profile"]["profile_records"]
+                gold_after = next(x[3] for x in recs_f if x[0] == 0 and x[1] == gold_id)
+                fxp_after = next(x[3] for x in recs_f if x[0] == 0 and x[1] == fxp_id)
+                # -20 Gold (2000c) for 500 Unit XP -> Free XP, plus -10 Gold (1000c) for Silver = -3000 gold_cents!
+                assert gold_before - gold_after == 3000, f"Expected -3000 gold_cents, got -{gold_before - gold_after}"
+                assert fxp_after - fxp_before == 50000, f"Expected +50000 free_xp_cents, got +{fxp_after - fxp_before}"
+            print("[OK 8/9] Tier I-V Commander Paired Deltas, Ability Reset, Tier I-III Units, XP Conversion (25:1) & Backgrounds")
+
+            # 9. Admin Control Center v2 (`/admin2` & `/api/admin2/*`):
+            #    Account Create/Edit/Level/Resources(+/-)/Commanders/Units/Ban/Unban/Delete,
+            #    PFH5 Mod Builder & Inspector, Live Python Plugin Chat Commands, News, Audit & DB Backup!
+            adm_h = {"X-Admin-Key": adm_k}
+            for asset_p in ("/admin2", "/admin2/assets/app.css", "/admin2/assets/app.js"):
+                async with http.get(f"{base}{asset_p}") as r:
+                    assert r.status == 200, f"{asset_p} returned {r.status}"
+
+            async with http.get(f"{base}/api/admin2/dashboard", headers=adm_h) as r:
+                dash = await r.json()
+                assert r.status == 200 and dash["status"] == "ok" and dash["plugins_total"] >= 3
+
+            # 9a. Create account -> edit resources (+/- & exact), level 42, stats, commander tier 5, unit unlock
+            async with http.post(
+                f"{base}/api/admin2/players/create",
+                headers=adm_h,
+                json={"username": "AdminTestUser", "password": "pw_init", "display_name": "Tribune", "role": "moderator", "gold": 5000, "silver": 100000},
+            ) as r:
+                cr = await r.json()
+                assert r.status == 200, f"create failed: {cr}"
+                t_uid = cr["player"]["user_id"]
+                assert cr["player"]["balances"]["gold"] == 5000 and cr["player"]["role"] == "moderator"
+
+            async with http.post(
+                f"{base}/api/admin2/players/{t_uid}/update",
+                headers=adm_h,
+                json={"delta_gold": -1500, "delta_silver": 50000, "player_level": 42, "clear_vip": True, "stats": {"battles": 12, "wins": 9, "mmr": 1450}},
+            ) as r:
+                up = await r.json()
+                assert r.status == 200
+                pl = up["player"]
+                assert pl["balances"]["gold"] == 3500 and pl["balances"]["silver"] == 150000
+                assert pl["player_level"] == 42 and not pl["balances"]["vip_active"] and pl["stats"]["mmr"] == 1450
+
+            async with http.post(
+                f"{base}/api/admin2/players/{t_uid}/commander",
+                headers=adm_h,
+                json={"commander_key": "rom_caesar", "action": "update", "tier": 5, "talent_points": 25},
+            ) as r:
+                cm = await r.json()
+                assert r.status == 200
+                caesar = next(c for c in cm["player"]["commanders"] if c["key"] == "rom_caesar")
+                assert caesar["owned"] and caesar["tier"] == 5 and caesar["talent_points"] == 25
+
+            async with http.post(
+                f"{base}/api/admin2/players/{t_uid}/unit",
+                headers=adm_h,
+                json={"unit_key": "rom_hastati", "action": "grant", "unit_xp": 12345},
+            ) as r:
+                un = await r.json()
+                assert r.status == 200
+                hast = next(u for u in un["player"]["units"] if u["key"] == "rom_hastati")
+                assert hast["owned"] and hast["unit_xp"] == 12345
+
+            # 9b. Ban enforces login rejection -> Unban allows login -> Delete wipes account cleanly!
+            async with http.post(
+                f"{base}/api/admin2/players/{t_uid}/ban",
+                headers=adm_h,
+                json={"reason": "SelfCheck ban test", "duration_hours": 24},
+            ) as r:
+                assert r.status == 200 and (await r.json())["is_banned"]
+            async with http.post(f"{base}/api/auth/login", json={"username": "AdminTestUser", "password": "pw_init"}) as r:
+                assert r.status == 401 and "заблокирован" in (await r.json())["message"].lower()
+            async with http.post(f"{base}/api/admin2/players/{t_uid}/unban", headers=adm_h) as r:
+                assert r.status == 200 and not (await r.json())["is_banned"]
+            async with http.post(f"{base}/api/auth/login", json={"username": "AdminTestUser", "password": "pw_init"}) as r:
+                assert r.status == 200
+            async with http.delete(f"{base}/api/admin2/players/{t_uid}", headers=adm_h) as r:
+                assert r.status == 200 and (await r.json())["deleted"]
+            async with http.get(f"{base}/api/admin2/players/{t_uid}", headers=adm_h) as r:
+                assert r.status == 404
+
+            # 9c. PFH5 Mod Builder + PFH5 Pack Inspector + Clean Delete
+            async with http.post(
+                f"{base}/api/admin2/mods/build",
+                headers=adm_h,
+                json={
+                    "filename": "_selfcheck_tmp_mod.pack",
+                    "version": "1.2",
+                    "description": "Automated PFH5 test mod",
+                    "files": [{"path": "script\\hello_arena.lua", "content": "-- test\nprint('hi')\n"}],
+                },
+            ) as r:
+                bm = await r.json()
+                assert r.status == 200 and bm["mod"]["files_count"] == 1
+            async with http.get(f"{base}/api/admin2/mods/_selfcheck_tmp_mod.pack/inspect", headers=adm_h) as r:
+                ins = await r.json()
+                assert r.status == 200 and ins["pack"]["magic"] == "PFH5" and ins["pack"]["pack_type"] == "mod"
+                assert ins["pack"]["files"][0]["path"] == "script\\hello_arena.lua"
+            async with http.delete(f"{base}/api/admin2/mods/_selfcheck_tmp_mod.pack", headers=adm_h) as r:
+                assert r.status == 200 and (await r.json())["deleted"]
+
+            # 9d. Live Python Plugin Engine (XMPP `/ping` command + Syntax validation + Save/Delete test plugin)
+            p_r, p_w = await xmpp_bind(xmpp_port, "10001", tok1, "chat_plg")
+            p_w.write(b"<presence to='global@conference.127.0.0.1/SelfTest1#10001'/>")
+            await p_w.drain()
+            await asyncio.wait_for(p_r.read(8192), timeout=2.0)
+            p_w.write(b"<message to='global@conference.127.0.0.1' type='groupchat'><body>/ping</body></message>")
+            await p_w.drain()
+            # Drain echo + plugin SERVER reply
+            chat_buf = ""
+            for _ in range(3):
+                try:
+                    chat_buf += (await asyncio.wait_for(p_r.read(8192), timeout=0.6)).decode("utf-8", errors="ignore")
+                    if "Pong!" in chat_buf:
+                        break
+                except asyncio.TimeoutError:
+                    break
+            p_w.close()
+            assert "Pong!" in chat_buf, f"Built-in chat_commands plugin did not respond to /ping: {chat_buf}"
+
+            async with http.post(
+                f"{base}/api/admin2/plugins/save",
+                headers=adm_h,
+                json={"name": "_selfcheck_bad", "code": "def broken(:\n pass\n", "enabled": True},
+            ) as r:
+                assert r.status == 400  # Syntax error rejected before saving!
+            async with http.post(
+                f"{base}/api/admin2/plugins/save",
+                headers=adm_h,
+                json={"name": "selfcheck_tmp_plg", "code": "PLUGIN_META={'name':'Tmp'}\ndef on_load(ctx): ctx.log('ok')\n", "enabled": True},
+            ) as r:
+                sp = await r.json()
+                assert r.status == 200 and sp["plugin"]["active"]
+            async with http.delete(f"{base}/api/admin2/plugins/selfcheck_tmp_plg", headers=adm_h) as r:
+                assert r.status == 200 and (await r.json())["deleted"]
+
+            # 9e. Audit Log, News & Safe SQLite Online Backup
+            async with http.post(f"{base}/api/admin2/news", headers=adm_h, json={"title": "Patch 2.0", "content": "Admin v2 live!"}) as r:
+                nw = await r.json()
+                assert r.status == 200
+                nid = nw["item"]["id"]
+            async with http.get(f"{base}/news") as r:
+                assert any(n["title"] == "Patch 2.0" for n in (await r.json())["news"])
+            async with http.delete(f"{base}/api/admin2/news/{nid}", headers=adm_h) as r:
+                assert r.status == 200
+            async with http.get(f"{base}/api/admin2/audit", headers=adm_h) as r:
+                assert len((await r.json())["audit"]) >= 5
+            async with http.get(f"{base}/api/admin2/backup/db", headers=adm_h) as r:
+                bak_bytes = await r.read()
+                assert r.status == 200 and bak_bytes.startswith(b"SQLite format 3\x00")
+            print("[OK 9/9] Master Control Center v2 (/admin2): Accounts, Ban/Delete, PFH5 Mods, Python Plugins & DB Backup")
+            print("\nALL 9 STANDALONE SERVER SELF-CHECKS PASSED!")
+    finally:
+        await app["matchmaker"].stop()
+        await voice.stop()
+        await relay.stop()
+        await xmpp.stop()
+        await runner.cleanup()
+
+
+if __name__ == "__main__":
+    asyncio.run(asyncio.wait_for(main(), timeout=20.0))

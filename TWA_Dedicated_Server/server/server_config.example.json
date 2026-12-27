@@ -1,0 +1,45 @@
+{
+  "server_name": "Total War: Arena — Open Dedicated Server",
+  "motd": "Welcome Commanders! PvP, Co-op vs AI, Private Lobbies, Shop/VIP & Community Mods enabled.",
+  "region": "global",
+  "bind_host": "0.0.0.0",
+  "public_host": "auto",
+  "http_port": 8000,
+  "xmpp_port": 5222,
+  "ping_udp_port": 55563,
+  "relay_tcp_port": 55564,
+  "voice_udp_port": 55565,
+  "tick_interval_ms": 100,
+  "pvp_team_size": 10,
+  "pvp_min_humans_timeout_sec": 12,
+  "pve_team_size": 10,
+  "starter_economy": {
+    "silver_cents": 25000000,
+    "gold_cents": 2500000,
+    "free_xp_cents": 5000000,
+    "vip_days": 7
+  },
+  "vip_reward_multiplier": 1.5,
+  "battle_rewards": {
+    "win_silver_cents": 150000,
+    "loss_silver_cents": 85000,
+    "win_unit_xp_cents": 45000,
+    "loss_unit_xp_cents": 25000,
+    "win_commander_xp_cents": 35000,
+    "loss_commander_xp_cents": 20000,
+    "win_free_xp_cents": 12000,
+    "loss_free_xp_cents": 6000
+  },
+  "mods_enabled": true,
+  "mods_dir": "mods",
+  "client_lua_enabled": false,
+  "monetization": {
+    "admin_panel_enabled": true,
+    "admin_api_key": "CHANGE_ME_ADMIN_SECRET_KEY",
+    "webhook_secret": "CHANGE_ME_WEBHOOK_HMAC_SECRET",
+    "freekassa_merchant_id": "",
+    "freekassa_secret2": "",
+    "external_checkout_url": "",
+    "store_currency": "RUB"
+  }
+}

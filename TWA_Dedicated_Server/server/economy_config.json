@@ -1,0 +1,107 @@
+{
+  "_comment": "Total War: Arena — Authentic Tier I-X Economy & Pricing Table (all displayed values are stored in *_cents = value * 100 in catalogue.json). After editing this file, re-run `python -m server.tools.generate_game_data` to rebuild game data JSONs.",
+  "price_multiplier": 1.0,
+  "unit_unlock_xp_by_tier": {
+    "1": 0,
+    "2": 400,
+    "3": 1200,
+    "4": 3500,
+    "5": 9000,
+    "6": 22000,
+    "7": 48000,
+    "8": 95000,
+    "9": 175000,
+    "10": 300000
+  },
+  "unit_silver_cost_by_tier": {
+    "1": 0,
+    "2": 1500,
+    "3": 5000,
+    "4": 15000,
+    "5": 40000,
+    "6": 95000,
+    "7": 200000,
+    "8": 400000,
+    "9": 750000,
+    "10": 1250000
+  },
+  "unit_replenish_full_silver_by_tier": {
+    "1": 150,
+    "2": 400,
+    "3": 1000,
+    "4": 2200,
+    "5": 4500,
+    "6": 8500,
+    "7": 14000,
+    "8": 22000,
+    "9": 34000,
+    "10": 50000
+  },
+  "premium_unit_replenish_factor": 0.25,
+  "equipment_xp_by_tier": {
+    "1": 150,
+    "2": 350,
+    "3": 800,
+    "4": 1800,
+    "5": 4000,
+    "6": 8500,
+    "7": 16000,
+    "8": 28000,
+    "9": 45000,
+    "10": 70000
+  },
+  "equipment_silver_by_tier": {
+    "1": 400,
+    "2": 1000,
+    "3": 2500,
+    "4": 6000,
+    "5": 14000,
+    "6": 30000,
+    "7": 60000,
+    "8": 110000,
+    "9": 190000,
+    "10": 300000
+  },
+  "equipment_col_multipliers": {
+    "2": 1.0,
+    "3": 1.35,
+    "4": 1.7
+  },
+  "commander_tier_xp_by_tier": {
+    "1": 0,
+    "2": 800,
+    "3": 2200,
+    "4": 5500,
+    "5": 13000,
+    "6": 28000,
+    "7": 55000,
+    "8": 100000,
+    "9": 175000,
+    "10": 280000
+  },
+  "consumable_silver_by_tier": {
+    "1": 300,
+    "2": 500,
+    "3": 800,
+    "4": 1300,
+    "5": 2100,
+    "6": 3400,
+    "7": 5200,
+    "8": 8000,
+    "9": 12000,
+    "10": 17500
+  },
+  "consumable_gold_by_tier": {
+    "1": 5,
+    "2": 8,
+    "3": 12,
+    "4": 18,
+    "5": 25,
+    "6": 35,
+    "7": 45,
+    "8": 60,
+    "9": 80,
+    "10": 100
+  },
+  "default_paid_skin_gold": 1500
+}

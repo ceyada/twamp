@@ -1,0 +1,141 @@
+{
+  "_comment": "Редактируйте цены VIP, наборов магазина, витрину и товары за реальные деньги (донаты). После изменения перезапустите сервер — wad.pack не требуется!",
+  "vip_packages": [
+    {
+      "name": "premium_account_1_day",
+      "po_id": "purchase_premium_account_1_day",
+      "gold_cost": 250,
+      "vip_days": 1
+    },
+    {
+      "name": "premium_account_7_days",
+      "po_id": "purchase_premium_account_7_days",
+      "gold_cost": 1250,
+      "vip_days": 7,
+      "top_seller_priority": 1
+    },
+    {
+      "name": "premium_account_30_days",
+      "po_id": "purchase_premium_account_30_days",
+      "gold_cost": 2500,
+      "vip_days": 30,
+      "top_seller_priority": 2
+    }
+  ],
+  "shop_bundles": [
+    {
+      "name": "shop_bundle_war_chest",
+      "po_id": "purchase_shop_bundle_war_chest",
+      "loc_key": "package_roman_testudo",
+      "gold_cost": 1500,
+      "vip_days": 3,
+      "silver": 500000,
+      "free_xp": 25000,
+      "featured_priority": 1,
+      "top_seller_priority": 3
+    },
+    {
+      "name": "shop_bundle_welcome",
+      "po_id": "purchase_shop_bundle_welcome",
+      "loc_key": "scripted_bundle_welcome_bundle_title",
+      "gold_cost": 750,
+      "vip_days": 1,
+      "silver": 150000,
+      "free_xp": 10000,
+      "featured_priority": 2
+    },
+    {
+      "name": "shop_bundle_silver_supply",
+      "po_id": "purchase_shop_bundle_silver_supply",
+      "loc_key": "package_booster_bundle",
+      "gold_cost": 500,
+      "vip_days": 0,
+      "silver": 300000,
+      "free_xp": 0,
+      "featured_priority": 3
+    }
+  ],
+  "conversion_rates": {
+    "silver_per_1_gold": 500,
+    "free_xp_per_1_gold": 25
+  },
+  "featured_showcase": {
+    "promotion_commander": "rom_caesar",
+    "featured_commanders": ["rom_caesar", "gre_leonidas", "car_hannibal", "chi_lu_bu"],
+    "top_seller_commanders": ["rom_caesar", "gre_alexander", "bar_boudica"]
+  },
+  "donation_products": [
+    {
+      "product_id": "gold_1000",
+      "title": "1 000 Золота",
+      "description": "Пополнение баланса на 1 000 Gold для покупки премиум-отрядов, полководцев и VIP.",
+      "price": 290,
+      "currency": "RUB",
+      "gold": 1000,
+      "silver": 0,
+      "free_xp": 0,
+      "vip_days": 0,
+      "badge": ""
+    },
+    {
+      "product_id": "gold_5000",
+      "title": "5 000 Золота (+10% бонус)",
+      "description": "Популярный набор золота для быстрого старта и покупки любимых полководцев.",
+      "price": 990,
+      "currency": "RUB",
+      "gold": 5500,
+      "silver": 0,
+      "free_xp": 0,
+      "vip_days": 0,
+      "badge": "ХИТ"
+    },
+    {
+      "product_id": "gold_15000",
+      "title": "15 000 Золота (+20% бонус)",
+      "description": "Максимальный запас золота для премиум-отрядов VIII тира и косметики.",
+      "price": 2490,
+      "currency": "RUB",
+      "gold": 18000,
+      "silver": 0,
+      "free_xp": 0,
+      "vip_days": 0,
+      "badge": "ВЫГОДНО"
+    },
+    {
+      "product_id": "vip_7d",
+      "title": "Премиум-аккаунт (7 дней)",
+      "description": "+50% к серебру и опыту после каждого боя + 4-й слот ежедневных заданий.",
+      "price": 350,
+      "currency": "RUB",
+      "gold": 0,
+      "silver": 0,
+      "free_xp": 0,
+      "vip_days": 7,
+      "badge": "VIP"
+    },
+    {
+      "product_id": "vip_30d",
+      "title": "Премиум-аккаунт (30 дней)",
+      "description": "Целый месяц VIP-бонусов (+50% наград и 4-й слот ежедневных заданий).",
+      "price": 890,
+      "currency": "RUB",
+      "gold": 0,
+      "silver": 0,
+      "free_xp": 0,
+      "vip_days": 30,
+      "badge": "VIP 30D"
+    },
+    {
+      "product_id": "legatus_starter_pack",
+      "title": "Набор Легата (VIP 14д + 3 000 Gold + 500k Серебра)",
+      "description": "Идеальный стартовый пакет для новых полководцев: VIP, золото, серебро и свободный опыт.",
+      "price": 1190,
+      "currency": "RUB",
+      "gold": 3000,
+      "silver": 500000,
+      "free_xp": 20000,
+      "vip_days": 14,
+      "badge": "СТАРТ"
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "headers": {
+    "status": "success",
+    "request_version": 1
+  },
+  "response": {
+    "relay_server_list": [
+      {
+        "host": "127.0.0.1",
+        "region": "ru"
+      }
+    ],
+    "game_modes": [
+      {
+        "name": "territory",
+        "min_tier": 1,
+        "max_tier": 10,
+        "max_party_size": 4
+      },
+      {
+        "name": "annihilation",
+        "min_tier": 1,
+        "max_tier": 10,
+        "max_party_size": 4
+      }
+    ]
+  },
+  "relay_server_list": [
+    {
+      "host": "127.0.0.1",
+      "region": "ru"
+    }
+  ],
+  "game_modes": [
+    {
+      "name": "territory",
+      "min_tier": 1,
+      "max_tier": 10,
+      "max_party_size": 4
+    },
+    {
+      "name": "annihilation",
+      "min_tier": 1,
+      "max_tier": 10,
+      "max_party_size": 4
+    }
+  ]
+}

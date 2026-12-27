@@ -1,0 +1,167 @@
+"""
+Total War: Arena — Unified Cross-Platform Dedicated Server Entrypoint (`server/run_server.py`)
+
+Runs identically on Linux (Ubuntu/Debian/CentOS/Docker), macOS, and Windows!
+Starts all 5 real-time multiplayer, voice & monetization services in one asyncio process:
+  1. HTTP REST, Game Data S3, Web Store (`/shop`), Admin Panel (`/admin`) & Webhooks (`port 8000`)
+  2. Dual XMPP Server (`port 5222`: `twa_notifications` + Friends/Party/MUC Chat)
+  3. UDP Region Pinger (`port 55563`)
+  4. TCP `CAReconn01` Lockstep Battle Relay (`port 55564`)
+  5. UDP Built-in Voice Chat Relay (`port 55565`)
+"""
+
+import asyncio
+import logging
+import os
+import signal
+import sys
+
+SERVER_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(SERVER_DIR)
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+from aiohttp import web
+from server.app import create_app
+from server.config import CATALOG_META_PATH, detect_lan_ip, load_server_config
+from server.relay_server import BattleRelayServer
+from server.voice_server import VoiceRelayServer
+from server.xmpp_server import DualXmppServer
+
+
+def _disable_windows_console_quickedit():
+    """Prevents accidental mouse clicks inside cmd.exe from freezing server stdout on Windows."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        h = kernel32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if kernel32.GetConsoleMode(h, ctypes.byref(mode)):
+            # Clear ENABLE_QUICK_EDIT_MODE (0x0040), keep ENABLE_EXTENDED_FLAGS (0x0080)
+            new_mode = (mode.value & ~0x0040) | 0x0080
+            kernel32.SetConsoleMode(h, new_mode)
+    except Exception:
+        pass
+
+
+def setup_logging():
+    _disable_windows_console_quickedit()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    log_dir = os.environ.get("TWA_LOG_DIR") or SERVER_DIR
+    os.makedirs(log_dir, exist_ok=True)
+    log_path = os.path.join(log_dir, "server.log")
+    fmt = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+    handlers = [
+        logging.StreamHandler(sys.stdout),
+        logging.FileHandler(log_path, mode="a", encoding="utf-8"),
+    ]
+    logging.basicConfig(level=logging.INFO, format=fmt, handlers=handlers)
+
+
+async def run_dedicated_server():
+    setup_logging()
+    log = logging.getLogger("twa.main")
+
+    if not os.path.exists(CATALOG_META_PATH):
+        log.error(f"Missing required game-data file: {CATALOG_META_PATH}")
+        sys.exit(1)
+
+    cfg = load_server_config()
+    bind_host = str(cfg.get("bind_host", "0.0.0.0"))
+    http_port = int(cfg.get("http_port", 8000))
+    xmpp_port = int(cfg.get("xmpp_port", 5222))
+    udp_port = int(cfg.get("ping_udp_port", 55563))
+    relay_port = int(cfg.get("relay_tcp_port", 55564))
+    voice_port = int(cfg.get("voice_udp_port", 55565))
+    tick_ms = int(cfg.get("tick_interval_ms", 100))
+
+    xmpp = DualXmppServer(bind_host=bind_host, port=xmpp_port)
+    relay = BattleRelayServer(
+        bind_host=bind_host,
+        udp_port=udp_port,
+        tcp_port=relay_port,
+        tick_interval_ms=tick_ms,
+    )
+    voice = VoiceRelayServer(bind_host=bind_host, udp_port=voice_port)
+    app = create_app(xmpp_server=xmpp, relay_server=relay, voice_server=voice)
+
+    await xmpp.start()
+    await relay.start()
+    await voice.start()
+    await app["matchmaker"].start()
+
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    site = web.TCPSite(runner, bind_host, http_port)
+    await site.start()
+
+    lan_ip = detect_lan_ip()
+    pub_cfg = str(cfg.get("public_host", "auto")).strip()
+    display_host = lan_ip if pub_cfg.lower() == "auto" else pub_cfg.split(":")[0]
+    mcfg = cfg.get("monetization") or {}
+
+    print("=" * 72, flush=True)
+    print(f"  {cfg.get('server_name', 'Total War: Arena Dedicated Server')}", flush=True)
+    print("=" * 72, flush=True)
+    print(f"  Connect Address (Local)  : 127.0.0.1:{http_port}", flush=True)
+    print(f"  Connect Address (Public) : {display_host}:{http_port}", flush=True)
+    print(f"  Web Store (/shop)        : http://{display_host}:{http_port}/shop", flush=True)
+    print(f"  Admin Panel v1 (/admin)  : http://{display_host}:{http_port}/admin", flush=True)
+    print(f"  Control Center (/admin2) : http://{display_host}:{http_port}/admin2", flush=True)
+    print("  Active Network Services  :", flush=True)
+    print(f"    * HTTP API & Game Data : TCP {bind_host}:{http_port}", flush=True)
+    print(f"    * Dual XMPP & Chat     : TCP {bind_host}:{xmpp_port}", flush=True)
+    print(f"    * Region Ping Echo     : UDP {bind_host}:{relay.udp_port}", flush=True)
+    print(f"    * Lockstep Battle Relay: TCP {bind_host}:{relay.tcp_port}", flush=True)
+    print(f"    * Built-in Voice Chat  : UDP {bind_host}:{voice.udp_port}", flush=True)
+    if str(mcfg.get("admin_api_key", "")).startswith("CHANGE_ME"):
+        print("  [!] SECURITY NOTICE: Change monetization.admin_api_key & webhook_secret", flush=True)
+        print("      in server/server_config.json before exposing to the public internet!", flush=True)
+    print("=" * 72, flush=True)
+    print("  Press Ctrl+C (or SIGTERM) to stop cleanly.", flush=True)
+    print("-" * 72, flush=True)
+
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig_name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                loop.add_signal_handler(sig, stop_event.set)
+            except (NotImplementedError, RuntimeError):
+                pass
+
+    try:
+        await stop_event.wait()
+    except asyncio.CancelledError:
+        pass
+    finally:
+        log.info("Shutting down Dedicated Server cleanly...")
+        await app["matchmaker"].stop()
+        await voice.stop()
+        await relay.stop()
+        await xmpp.stop()
+        await runner.cleanup()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(run_dedicated_server())
+    except KeyboardInterrupt:
+        print("\n[Server] Stopped cleanly.")
+    except OSError as oe:
+        print(f"\n[ERROR] Не удалось открыть сетевой порт: {oe}", flush=True)
+        print("        Возможно, другая копия сервера уже запущена или порт занят другой программой.", flush=True)
+        sys.exit(1)
+    except Exception as ex:
+        import traceback
+        traceback.print_exc()
+        print(f"\n[ERROR] Критическая ошибка сервера: {ex}", flush=True)
+        sys.exit(1)

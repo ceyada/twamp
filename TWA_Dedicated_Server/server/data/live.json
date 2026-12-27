@@ -1,0 +1,19 @@
+{
+  "catalogue": "catalogue.json",
+  "defaults": "defaults.json",
+  "mappings": "mappings.json",
+  "validation": "validation.json",
+  "packages": "packages.json",
+  "game_config": "game_config.json",
+  "maps": "maps.json",
+  "rules_engine_stable": "rules_engine_stable.json",
+  "rules_engine_transient": "rules_engine_transient.json",
+  "rules_engine_sse": "rules_engine_sse.json",
+  "discounts_stable": "discounts_stable.json",
+  "discounts_transient": "discounts_transient.json",
+  "discounts_sse": "discounts_sse.json",
+  "triggers_stable": "triggers_stable.json",
+  "triggers_transient": "triggers_transient.json",
+  "triggers_sse": "triggers_sse.json",
+  "hash": "dcff77f2fe7dd866"
+}

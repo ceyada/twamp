@@ -1,0 +1,31 @@
+# Python & virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Runtime database, logs, and player S3 storage
+server/data/arena.db
+server/data/arena.db-*
+server/data/s3_storage/
+*.log
+last_crash.json
+
+# Local secrets & environment configs (commit server_config.example.json & deploy/.env.example instead!)
+server/server_config.json
+deploy/.env
+
+# Runtime mods & plugin state
+server/mods/*.pack
+server/mods/mods_manifest.json
+server/mods/client_twa_mod.lua
+server/plugins/plugins_state.json
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.bak

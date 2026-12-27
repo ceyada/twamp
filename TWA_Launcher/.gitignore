@@ -1,0 +1,18 @@
+# Python & build artifacts
+__pycache__/
+*.py[cod]
+_build_tmp/
+build/
+dist/
+*.spec
+
+# User local launcher settings
+launcher_config.json
+*.log
+*.bak
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,16 @@
+.venv
+__pycache__
+*.pyc
+*.pyo
+*.log
+server/data/arena.db
+server/data/arena.db-*
+server/data/s3_storage
+server/server_config.json
+server/mods/*.pack
+server/mods/mods_manifest.json
+server/mods/client_twa_mod.lua
+server/plugins/plugins_state.json
+deploy/.env
+.git
+.gitignore

@@ -1,0 +1,879 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Total War: Arena — Control Center v2 (Pro)</title>
+<link rel="stylesheet" href="/admin2/assets/app.css">
+</head>
+<body>
+
+<!-- Login Screen -->
+<div id="loginScreen" class="login-screen">
+  <div class="login-box">
+    <div style="display:flex;justify-content:flex-end;margin-bottom:8px;">
+      <div class="lang-switch">
+        <button type="button" class="lang-pill-btn active" data-lang="ru" onclick="window.TWA_I18N.setLang('ru')">RU</button>
+        <button type="button" class="lang-pill-btn" data-lang="en" onclick="window.TWA_I18N.setLang('en')">EN</button>
+      </div>
+    </div>
+    <div class="brand-emblem">⚔</div>
+    <h1>TWA Control Center <span class="badge-pro">PRO v2</span></h1>
+    <p class="muted">Панель управления сервером высшей категории. Введите <code>admin_api_key</code> из <code>server_config.json</code>.</p>
+    <div class="field">
+      <label>Admin API Key</label>
+      <input id="loginKey" type="password" placeholder="Введите ключ администратора..." autocomplete="current-password">
+    </div>
+    <div id="loginError" class="err-msg"></div>
+    <button id="loginBtn" class="btn primary full">Войти в панель управления</button>
+    <div class="login-links">
+      <a href="/shop" target="_blank">Магазин (/shop)</a>
+      <a href="/admin">Классическая админка (/admin)</a>
+    </div>
+  </div>
+</div>
+
+<!-- Main App Shell -->
+<div id="appShell" class="shell hidden">
+  <aside class="sidebar">
+    <div class="sb-brand">
+      <div class="sb-logo">⚔</div>
+      <div>
+        <div class="sb-title">TWA CONTROL</div>
+        <div class="sb-sub">Master Panel v2</div>
+      </div>
+    </div>
+
+    <nav class="sb-nav" id="sbNav">
+      <div class="nav-group">Мониторинг</div>
+      <button class="nav-item active" data-tab="dashboard"><span class="ico">◈</span>Дашборд</button>
+      <button class="nav-item" data-tab="players"><span class="ico">♛</span>Аккаунты и игроки</button>
+
+      <div class="nav-group">Экономика и магазин</div>
+      <button class="nav-item" data-tab="economy"><span class="ico">⚖</span>Экономика Тиров I–X</button>
+      <button class="nav-item" data-tab="shop"><span class="ico">✦</span>Магазин, VIP, Промо</button>
+
+      <div class="nav-group">Контент и расширения</div>
+      <button class="nav-item" data-tab="mods"><span class="ico">⬢</span>Моды и Контент</button>
+      <button class="nav-item" data-tab="plugins"><span class="ico">⌘</span>Плагины и Скрипты</button>
+
+      <div class="nav-group">Администрирование</div>
+      <button class="nav-item" data-tab="config"><span class="ico">⚙</span>Настройки сервера</button>
+      <button class="nav-item" data-tab="logs"><span class="ico">▤</span>Логи и Аудит</button>
+      <button class="nav-item" data-tab="system"><span class="ico">⛁</span>Система и Бэкапы</button>
+    </nav>
+
+    <div class="sb-footer">
+      <div class="sb-status"><span class="dot live"></span><span id="sbServerName">Подключено</span></div>
+      <div class="sb-foot-btns">
+        <a href="/shop" target="_blank" class="btn xs ghost">/shop</a>
+        <a href="/admin" class="btn xs ghost">/admin v1</a>
+        <button id="logoutBtn" class="btn xs danger-ghost">Выход</button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <h2 id="pageTitle">Дашборд сервера</h2>
+        <div id="pageSub" class="muted sm">Живая телеметрия, онлайн-игроки, бои и быстрое управление</div>
+      </div>
+      <div class="topbar-actions">
+        <div class="lang-switch">
+          <button type="button" class="lang-pill-btn active" data-lang="ru" onclick="window.TWA_I18N.setLang('ru')">RU</button>
+          <button type="button" class="lang-pill-btn" data-lang="en" onclick="window.TWA_I18N.setLang('en')">EN</button>
+        </div>
+        <span id="topUptime" class="pill muted-pill">Uptime: —</span>
+        <span id="topRam" class="pill muted-pill">RAM: —</span>
+        <button id="refreshBtn" class="btn sm ghost">↻ Обновить</button>
+      </div>
+    </header>
+
+    <div class="content">
+
+      <!-- 1. DASHBOARD -->
+      <section id="tab-dashboard" class="tab-pane active">
+        <div class="kpi-grid" id="kpiGrid"></div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>Онлайн-игроки (<span id="dashOnlineCnt">0</span>)</h3>
+              <button class="btn xs ghost" onclick="switchTab('players')">Все аккаунты →</button>
+            </div>
+            <div id="dashOnlineList" class="list-stack"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Объявление в игровой чат (XMPP Broadcast)</h3>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label>Отправитель</label>
+                <input id="bcSender" value="SERVER" maxlength="24">
+              </div>
+              <div class="field span-2">
+                <label>Текст объявления</label>
+                <input id="bcText" placeholder="Например: Через 10 минут начинается ивент x2 Опыт и Серебро!">
+              </div>
+            </div>
+            <div class="row-between mt-10">
+              <label class="chk"><input id="bcNews" type="checkbox"> Также добавить в ленту новостей (/news)</label>
+              <button class="btn primary sm" onclick="sendBroadcast()">Отправить в чат</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2 mt-16">
+          <div class="card">
+            <div class="card-head"><h3>Активные бои (Lockstep Relay)</h3></div>
+            <div id="dashBattles" class="list-stack"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>Приватные лобби (Custom Battles)</h3></div>
+            <div id="dashLobbies" class="list-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. PLAYERS & ACCOUNTS -->
+      <section id="tab-players" class="tab-pane">
+        <div class="card">
+          <div class="toolbar">
+            <div class="toolbar-left">
+              <input id="plSearch" class="search-inp" placeholder="Поиск по логину, нику или ID..." onkeydown="if(event.key==='Enter')loadPlayers()">
+              <div class="seg-group" id="plFilters">
+                <button class="seg active" data-f="all">Все</button>
+                <button class="seg" data-f="online">Онлайн</button>
+                <button class="seg" data-f="vip">VIP</button>
+                <button class="seg" data-f="banned">Баны</button>
+                <button class="seg" data-f="staff">Персонал</button>
+              </div>
+              <button class="btn sm ghost" onclick="loadPlayers()">Найти</button>
+            </div>
+            <button class="btn sm primary" onclick="openCreatePlayerModal()">+ Создать аккаунт</button>
+          </div>
+
+          <div class="table-wrap mt-12">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Аккаунт / Ник</th>
+                  <th>Статус</th>
+                  <th>Ур.</th>
+                  <th>Ресурсы (Золото / Серебро / FXP)</th>
+                  <th>VIP</th>
+                  <th>Прогресс / MMR</th>
+                  <th style="text-align:right">Действия</th>
+                </tr>
+              </thead>
+              <tbody id="playersTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. ECONOMY STUDIO -->
+      <section id="tab-economy" class="tab-pane">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>Глобальные коэффициенты и стартовая экономика</h3>
+              <div class="muted sm">Все изменения применяются мгновенно на лету (hot-overlay), без перезапуска сервера и даже без <code>wad.pack</code>!</div>
+            </div>
+            <div class="btn-row">
+              <button class="btn sm ghost" id="btnRebuildWad" onclick="rebuildFromWad()">Пересобрать из wad.pack</button>
+              <button class="btn sm primary" onclick="saveEconomyAll()">Сохранить и применить</button>
+            </div>
+          </div>
+
+          <div class="grid-3 mt-14">
+            <div class="subcard">
+              <h4>Множитель всех цен (Тиры I–X)</h4>
+              <div class="row-gap mt-8">
+                <input id="ecMultRange" type="range" min="0.1" max="3.0" step="0.05" value="1.0" oninput="syncMult(this.value)">
+                <input id="ecMultNum" type="number" step="0.05" min="0.05" max="10" value="1.0" style="width:88px" oninput="syncMult(this.value)">
+              </div>
+              <div class="preset-row mt-8">
+                <button class="btn xs ghost" onclick="syncMult(0.5)">0.5× (Скидка 50%)</button>
+                <button class="btn xs ghost" onclick="syncMult(1.0)">1.0× (Оригинал)</button>
+                <button class="btn xs ghost" onclick="syncMult(1.5)">1.5×</button>
+                <button class="btn xs ghost" onclick="syncMult(2.0)">2.0× (Хардкор)</button>
+              </div>
+              <div class="field mt-12">
+                <label>Коэффициент пополнения премиум-отрядов</label>
+                <input id="ecPremRep" type="number" step="0.05" value="0.25">
+              </div>
+              <div class="field mt-8">
+                <label>VIP-множитель наград за бой (напр. 1.5 = +50%)</label>
+                <input id="ecVipMult" type="number" step="0.1" value="1.5">
+              </div>
+            </div>
+
+            <div class="subcard">
+              <h4>Стартовый капитал новых аккаунтов</h4>
+              <div class="form-grid-2 mt-8">
+                <div class="field"><label>Золото</label><input id="stGold" type="number"></div>
+                <div class="field"><label>Серебро</label><input id="stSilver" type="number"></div>
+                <div class="field"><label>Своб. опыт</label><input id="stFxp" type="number"></div>
+                <div class="field"><label>VIP дней</label><input id="stVip" type="number"></div>
+              </div>
+            </div>
+
+            <div class="subcard">
+              <h4>Награды за бой (Победа / Поражение)</h4>
+              <div class="form-grid-2 mt-8">
+                <div class="field"><label>Победа Серебро</label><input id="brWinSil" type="number"></div>
+                <div class="field"><label>Пораж. Серебро</label><input id="brLossSil" type="number"></div>
+                <div class="field"><label>Победа Unit XP</label><input id="brWinUxp" type="number"></div>
+                <div class="field"><label>Пораж. Unit XP</label><input id="brLossUxp" type="number"></div>
+                <div class="field"><label>Победа Cmd XP</label><input id="brWinCxp" type="number"></div>
+                <div class="field"><label>Пораж. Cmd XP</label><input id="brLossCxp" type="number"></div>
+                <div class="field"><label>Победа Free XP</label><input id="brWinFxp" type="number"></div>
+                <div class="field"><label>Пораж. Free XP</label><input id="brLossFxp" type="number"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-head">
+            <h3>Матрица цен по Тирам I–X (в обычных игровых единицах)</h3>
+            <span class="muted sm">Клиенты получат новые цены автоматически при следующем входе</span>
+          </div>
+          <div class="table-wrap mt-10">
+            <table class="matrix-table">
+              <thead>
+                <tr>
+                  <th>Тир</th>
+                  <th>Отряд XP</th>
+                  <th>Отряд Серебро</th>
+                  <th>Пополнение Серебро</th>
+                  <th>Снаряж. XP</th>
+                  <th>Снаряж. Серебро</th>
+                  <th>Тир Полководца XP</th>
+                  <th>Расходник Серебро</th>
+                  <th>Расходник Золото</th>
+                </tr>
+              </thead>
+              <tbody id="economyMatrixBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. SHOP, VIP & PROMOS -->
+      <section id="tab-shop" class="tab-pane">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>Курсы обмена и витрина FEATURED</h3>
+              <button class="btn sm primary" onclick="saveShopVisual()">Сохранить магазин</button>
+            </div>
+            <div class="form-grid-2 mt-10">
+              <div class="field"><label>Серебра за 1 Золото (SHOP → SILVER)</label><input id="shSilRate" type="number"></div>
+              <div class="field"><label>Своб. опыта за 1 Золото (XP CONVERSION)</label><input id="shFxpRate" type="number"></div>
+              <div class="field span-2">
+                <label>Главный промо-полководец (баннер FEATURED)</label>
+                <select id="shPromoCmd"></select>
+              </div>
+              <div class="field">
+                <label>Рекомендуемые полководцы (через запятую)</label>
+                <input id="shFeatCmds" placeholder="rom_caesar, gre_leonidas">
+              </div>
+              <div class="field">
+                <label>Хиты продаж (через запятую)</label>
+                <input id="shTopCmds" placeholder="rom_caesar, gre_alexander">
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Создать промокод</h3>
+            </div>
+            <div class="form-grid-3 mt-10">
+              <div class="field"><label>Код</label><input id="p2Code" placeholder="ARENA2026"></div>
+              <div class="field"><label>Золото</label><input id="p2Gold" type="number" value="500"></div>
+              <div class="field"><label>Серебро</label><input id="p2Sil" type="number" value="100000"></div>
+              <div class="field"><label>Своб. опыт</label><input id="p2Fxp" type="number" value="5000"></div>
+              <div class="field"><label>VIP дней</label><input id="p2Vip" type="number" value="3"></div>
+              <div class="field"><label>Лимит (0=∞)</label><input id="p2Max" type="number" value="100"></div>
+              <div class="field span-2"><label>Описание</label><input id="p2Desc" placeholder="Подарок от администрации"></div>
+              <div class="field" style="align-self:end"><button class="btn primary full" onclick="createPromoV2()">Создать</button></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2 mt-16">
+          <div class="card">
+            <div class="card-head">
+              <h3>VIP-пакеты (SHOP → PREMIUM TIME)</h3>
+              <button class="btn xs ghost" onclick="addVipRow()">+ Добавить VIP</button>
+            </div>
+            <div class="table-wrap mt-8">
+              <table>
+                <thead><tr><th>ID / Имя</th><th>Дней</th><th>Цена (Золото)</th><th></th></tr></thead>
+                <tbody id="vipPkgBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Наборы магазина (SHOP → BUNDLES)</h3>
+              <button class="btn xs ghost" onclick="addBundleRow()">+ Добавить набор</button>
+            </div>
+            <div class="table-wrap mt-8">
+              <table>
+                <thead><tr><th>Имя</th><th>Золото</th><th>VIP дн</th><th>Серебро</th><th>Free XP</th><th></th></tr></thead>
+                <tbody id="bundlePkgBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-head">
+            <h3>Донат-товары веб-магазина (/shop)</h3>
+            <div class="btn-row">
+              <button class="btn xs ghost" onclick="addDonProdRow()">+ Добавить товар</button>
+              <button class="btn xs primary" onclick="saveShopVisual()">Сохранить все изменения магазина</button>
+            </div>
+          </div>
+          <div class="table-wrap mt-8">
+            <table>
+              <thead><tr><th>Product ID</th><th>Название</th><th>Цена</th><th>Золото</th><th>VIP дн</th><th>Серебро</th><th>Бейдж</th><th></th></tr></thead>
+              <tbody id="donProdBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="grid-2 mt-16">
+          <div class="card">
+            <div class="card-head"><h3>Активные промокоды</h3></div>
+            <div class="table-wrap mt-8">
+              <table>
+                <thead><tr><th>Код</th><th>Награда</th><th>Исп.</th><th></th></tr></thead>
+                <tbody id="promosV2Body"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>История транзакций и выдач</h3></div>
+            <div class="table-wrap mt-8">
+              <table>
+                <thead><tr><th>Время</th><th>Игрок</th><th>Источник</th><th>Выдано</th><th>Сумма</th></tr></thead>
+                <tbody id="donationsV2Body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. MODS & CONTENT STUDIO -->
+      <section id="tab-mods" class="tab-pane">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Загрузить .pack мод на сервер</h3>
+                <div class="muted sm">Лаунчер автоматически синхронизирует включённые .pack по SHA-256 и подключает в <code>User.script.txt</code>.</div>
+              </div>
+              <label class="chk"><input id="modsGlobalEnabled" type="checkbox" onchange="toggleModsGlobal(this.checked)"> Раздача модов включена</label>
+            </div>
+
+            <div id="modDropZone" class="drop-zone mt-12">
+              <input id="modFileInput" type="file" accept=".pack" class="hidden">
+              <div class="dz-ico">⬢</div>
+              <div id="modDropLabel">Перетащите файл <b>.pack</b> сюда или нажмите для выбора</div>
+              <div class="muted sm mt-4">Поддерживаются PFH4 / PFH5 архивы Total War (до 256 МБ)</div>
+            </div>
+            <div class="form-grid-3 mt-10">
+              <div class="field"><label>Версия</label><input id="modUpVer" value="1.0"></div>
+              <div class="field span-2"><label>Описание мода</label><input id="modUpDesc" placeholder="Новые текстуры, баланс отрядов или карты..."></div>
+            </div>
+            <div class="row-between mt-10">
+              <label class="chk"><input id="modUpReq" type="checkbox" checked> Обязательный для входа</label>
+              <button class="btn primary sm" onclick="uploadModPack()">Загрузить .pack</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Конструктор нового .pack мода (PFH5 Builder)</h3>
+                <div class="muted sm">Соберите готовый <code>.pack</code> архив прямо в браузере из текстовых / Lua / UI / DB-файлов.</div>
+              </div>
+            </div>
+            <div class="form-grid-3 mt-10">
+              <div class="field"><label>Имя .pack</label><input id="bldName" placeholder="server_custom_content.pack"></div>
+              <div class="field"><label>Версия</label><input id="bldVer" value="1.0"></div>
+              <div class="field"><label>Описание</label><input id="bldDesc" placeholder="Кастомный контент сервера"></div>
+            </div>
+            <div id="bldFilesWrap" class="mt-10"></div>
+            <div class="row-between mt-10">
+              <button class="btn xs ghost" onclick="addBuilderFileRow()">+ Добавить файл в .pack</button>
+              <button class="btn sm primary" onclick="buildCustomPack()">Собрать и опубликовать .pack</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-head">
+            <h3>Установленные .pack моды (<span id="modsCountBadge">0</span>)</h3>
+            <span id="modsDirLabel" class="muted sm"></span>
+          </div>
+          <div class="table-wrap mt-8">
+            <table>
+              <thead><tr><th>Файл .pack</th><th>Статус</th><th>Версия</th><th>Размер</th><th>SHA-256</th><th>Описание</th><th style="text-align:right">Действия</th></tr></thead>
+              <tbody id="modsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="grid-2 mt-16">
+          <div class="card">
+            <div class="card-head">
+              <h3>Пул боевых карт (maps.json)</h3>
+              <button class="btn sm primary" onclick="saveMapsPool()">Сохранить пул карт</button>
+            </div>
+            <div class="field mt-8">
+              <label>Карта по умолчанию в Приватном лобби</label>
+              <select id="defaultMapSelect"></select>
+            </div>
+            <div id="mapsGrid" class="maps-grid mt-10"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Новости игры (/news)</h3></div>
+            <div class="form-grid mt-8">
+              <div class="field"><label>Заголовок</label><input id="nwTitle" placeholder="Обновление сервера v2.0"></div>
+              <div class="field"><label>Ссылка (опц.)</label><input id="nwUrl" placeholder="https://..."></div>
+              <div class="field span-2"><label>Текст новости</label><textarea id="nwContent" rows="2" placeholder="Описание патча, нового ивента или турнира..."></textarea></div>
+            </div>
+            <div class="row-between mt-8">
+              <label class="chk"><input id="nwPinned" type="checkbox"> Закрепить сверху</label>
+              <button class="btn sm primary" onclick="createNewsItem()">Опубликовать новость</button>
+            </div>
+            <div id="newsList" class="list-stack mt-12"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. PLUGINS & SCRIPTS IDE -->
+      <section id="tab-plugins" class="tab-pane">
+        <div class="subtabs">
+          <button class="subtab active" data-sub="py-plugins" onclick="switchPluginSub('py-plugins', this)">Серверные Python-плагины</button>
+          <button class="subtab" data-sub="client-lua" onclick="switchPluginSub('client-lua', this)">Клиентский Lua-скрипт (twa_mod.lua)</button>
+        </div>
+
+        <div id="sub-py-plugins" class="subpane active">
+          <div class="ide-layout">
+            <div class="card ide-list">
+              <div class="card-head">
+                <h3>Плагины (<span id="plgCount">0</span>)</h3>
+                <button class="btn xs primary" onclick="newPluginTemplate('blank')">+ Новый</button>
+              </div>
+              <div class="preset-row mt-8">
+                <button class="btn xs ghost" onclick="newPluginTemplate('chat')">Шаблон: Чат</button>
+                <button class="btn xs ghost" onclick="newPluginTemplate('event')">Шаблон: Ивент</button>
+              </div>
+              <div id="pluginsList" class="list-stack mt-10"></div>
+            </div>
+
+            <div class="card ide-editor">
+              <div class="card-head">
+                <div class="row-gap">
+                  <input id="plgNameInp" placeholder="my_plugin_name" style="width:220px">
+                  <label class="chk"><input id="plgEnabledChk" type="checkbox"> Включён</label>
+                </div>
+                <div class="btn-row">
+                  <button class="btn xs ghost" onclick="reloadCurrentPlugin()">↻ Reload</button>
+                  <button class="btn xs danger-ghost" onclick="deleteCurrentPlugin()">Удалить</button>
+                  <button class="btn sm primary" onclick="saveCurrentPlugin()">Сохранить и применить</button>
+                </div>
+              </div>
+              <div class="muted sm mt-6">
+                Доступные хуки: <code>on_load(ctx)</code>, <code>on_unload(ctx)</code>, <code>on_player_register(ctx, user)</code>, <code>on_player_login(ctx, user)</code>, <code>on_event_after(ctx, uid, events, res)</code>, <code>on_battle_reward(ctx, uid, battle, rewards)</code>, <code>on_chat_message(ctx, uid, user, room, text)</code>
+              </div>
+              <textarea id="plgCodeArea" class="code-editor mt-8" spellcheck="false" placeholder="Выберите плагин слева или создайте новый..."></textarea>
+              <div id="plgErrBox" class="err-box hidden mt-8"></div>
+              <div class="mt-10">
+                <div class="muted sm mb-4">Консоль вывода плагинов:</div>
+                <pre id="plgConsole" class="console-box"></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="sub-client-lua" class="subpane">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Клиентский UI-скрипт <code>twa_mod.lua</code> (внутри Lua VM игры Arena.exe)</h3>
+                <div class="muted sm">Выполняется в реальной игре через <code>twa_mod.dll</code>! Позволяет добавлять виджеты, кнопки, текст и модификации интерфейса ангара через <code>m_root</code> и <code>UIComponent</code>.</div>
+              </div>
+              <div class="btn-row">
+                <label class="chk"><input id="luaEnabledChk" type="checkbox"> Публиковать игрокам через лаунчер</label>
+                <button class="btn sm primary" onclick="saveClientLua()">Сохранить Lua</button>
+              </div>
+            </div>
+            <textarea id="luaCodeArea" class="code-editor mt-10" style="height:440px" spellcheck="false"></textarea>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. SERVER CONFIG -->
+      <section id="tab-config" class="tab-pane">
+        <div class="card">
+          <div class="card-head">
+            <h3>Основные параметры сервера (server_config.json)</h3>
+            <button class="btn sm primary" onclick="saveServerVisual()">Сохранить настройки</button>
+          </div>
+          <div class="form-grid-3 mt-12">
+            <div class="field"><label>Название сервера</label><input id="cfgName"></div>
+            <div class="field"><label>Регион</label><input id="cfgRegion"></div>
+            <div class="field"><label>Public Host (auto или IP)</label><input id="cfgPubHost"></div>
+            <div class="field span-3"><label>MOTD (приветственное сообщение)</label><input id="cfgMotd"></div>
+            <div class="field"><label>Размер команды PvP</label><input id="cfgPvpSize" type="number"></div>
+            <div class="field"><label>Таймаут ожидания людей (сек)</label><input id="cfgPvpWait" type="number"></div>
+            <div class="field"><label>Размер команды PvE</label><input id="cfgPveSize" type="number"></div>
+            <div class="field"><label>Lockstep Tick (мс)</label><input id="cfgTick" type="number"></div>
+            <div class="field"><label>Валюта магазина</label><input id="cfgCurrency"></div>
+            <div class="field"><label>Внешняя ссылка оплаты</label><input id="cfgCheckout"></div>
+            <div class="field"><label>Webhook Secret (HMAC)</label><input id="cfgWebhook"></div>
+            <div class="field"><label>FreeKassa Merchant ID</label><input id="cfgFkId"></div>
+            <div class="field"><label>FreeKassa Secret 2</label><input id="cfgFkSec"></div>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-head">
+            <h3>Экспертный JSON-редактор</h3>
+            <div class="btn-row">
+              <select id="rawCfgPicker" onchange="switchRawCfg()" style="width:220px">
+                <option value="server_config">server_config.json</option>
+                <option value="shop_config">shop_config.json</option>
+                <option value="economy_config">economy_config.json</option>
+              </select>
+              <button class="btn sm primary" onclick="saveRawCfg()">Сохранить JSON</button>
+            </div>
+          </div>
+          <textarea id="rawCfgArea" class="code-editor mt-10" style="height:360px" spellcheck="false"></textarea>
+        </div>
+      </section>
+
+      <!-- 8. LOGS & AUDIT -->
+      <section id="tab-logs" class="tab-pane">
+        <div class="card">
+          <div class="card-head">
+            <h3>Живой лог сервера (server.log)</h3>
+            <div class="btn-row">
+              <select id="logLvl" onchange="loadLogs()" style="width:120px">
+                <option value="ALL">ALL</option>
+                <option value="INFO">INFO</option>
+                <option value="WARNING">WARNING</option>
+                <option value="ERROR">ERROR</option>
+              </select>
+              <input id="logSearch" placeholder="Фильтр..." style="width:200px" onkeydown="if(event.key==='Enter')loadLogs()">
+              <label class="chk"><input id="logAutoChk" type="checkbox" onchange="toggleAutoLogs(this.checked)"> Авто 4с</label>
+              <button class="btn xs ghost" onclick="loadLogs()">↻</button>
+            </div>
+          </div>
+          <pre id="serverLogBox" class="console-box lg mt-10"></pre>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-head"><h3>Журнал аудита действий администраторов</h3></div>
+          <div class="table-wrap mt-8">
+            <table>
+              <thead><tr><th>Время</th><th>Действие</th><th>Цель</th><th>IP</th><th>Детали</th></tr></thead>
+              <tbody id="auditBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 9. SYSTEM & BACKUPS -->
+      <section id="tab-system" class="tab-pane">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h3>Резервное копирование базы данных</h3></div>
+            <p class="muted sm mt-8">Создаёт согласованную онлайн-копию SQLite (<code>sqlite3.backup()</code>) без остановки сервера и скачивает файл <code>.db</code> на ваш компьютер.</p>
+            <div class="btn-row mt-14">
+              <button class="btn primary" onclick="downloadDbBackup()">⛁ Скачать бэкап arena.db</button>
+              <button class="btn ghost" onclick="refreshAll()">↻ Проверить состояние</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>Технические сведения и быстрые эндпоинты</h3></div>
+            <div id="sysInfoBox" class="kv-list mt-10"></div>
+            <div class="preset-row mt-12">
+              <a href="/api/server/info" target="_blank" class="btn xs ghost">/api/server/info</a>
+              <a href="/api/mods/manifest" target="_blank" class="btn xs ghost">/api/mods/manifest</a>
+              <a href="/api/store/catalog" target="_blank" class="btn xs ghost">/api/store/catalog</a>
+              <a href="/healthcheck" target="_blank" class="btn xs ghost">/healthcheck</a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </main>
+</div>
+
+<!-- MODAL: Player Deep Inspector -->
+<div id="playerModal" class="modal-backdrop hidden">
+  <div class="modal modal-xl">
+    <div class="modal-head">
+      <div>
+        <h3 id="pmTitle">Игрок #—</h3>
+        <div id="pmBadges" class="row-gap mt-4"></div>
+      </div>
+      <button class="btn xs ghost" onclick="closeModal('playerModal')">✕ Закрыть</button>
+    </div>
+
+    <div class="subtabs" id="pmTabs">
+      <button class="subtab active" data-pm="general">Аккаунт и Бан</button>
+      <button class="subtab" data-pm="resources">Ресурсы, VIP и Уровень</button>
+      <button class="subtab" data-pm="commanders">Полководцы (25)</button>
+      <button class="subtab" data-pm="units">Отряды (317)</button>
+      <button class="subtab" data-pm="stats">Статистика и История</button>
+    </div>
+
+    <div class="modal-body">
+      <!-- PM Tab 1: General & Moderation -->
+      <div id="pm-general" class="pm-pane active">
+        <div class="grid-2">
+          <div class="subcard">
+            <h4>Параметры аккаунта</h4>
+            <div class="field mt-8"><label>Отображаемый ник (Display Name)</label><input id="pmNick"></div>
+            <div class="field mt-8">
+              <label>Роль</label>
+              <select id="pmRole">
+                <option value="player">Игрок (player)</option>
+                <option value="vip">VIP (vip)</option>
+                <option value="moderator">Модератор (moderator)</option>
+                <option value="admin">Администратор (admin)</option>
+              </select>
+            </div>
+            <div class="field mt-8"><label>Заметки администратора</label><textarea id="pmNotes" rows="3"></textarea></div>
+            <button class="btn sm primary mt-10" onclick="pmSaveGeneral()">Сохранить параметры</button>
+
+            <hr class="sep">
+            <h4>Сброс пароля</h4>
+            <div class="row-gap mt-8">
+              <input id="pmNewPass" type="password" placeholder="Новый пароль (мин. 3 симв.)">
+              <button class="btn sm ghost" onclick="pmResetPassword()">Сменить пароль</button>
+            </div>
+          </div>
+
+          <div class="subcard">
+            <h4>Модерация (Бан / Кик / Профиль / Удаление)</h4>
+            <div id="pmBanStatus" class="mt-8"></div>
+            <div class="field mt-8"><label>Причина бана</label><input id="pmBanReason" placeholder="Нарушение правил, читы, оскорбления..."></div>
+            <div class="field mt-8">
+              <label>Длительность (часов, 0 = навсегда)</label>
+              <div class="row-gap">
+                <input id="pmBanHours" type="number" value="0" min="0" style="width:110px">
+                <button class="btn xs ghost" onclick="document.getElementById('pmBanHours').value=1">1ч</button>
+                <button class="btn xs ghost" onclick="document.getElementById('pmBanHours').value=24">24ч</button>
+                <button class="btn xs ghost" onclick="document.getElementById('pmBanHours').value=168">7д</button>
+                <button class="btn xs ghost" onclick="document.getElementById('pmBanHours').value=0">Навсегда</button>
+              </div>
+            </div>
+            <div class="btn-row mt-10">
+              <button class="btn sm danger" onclick="pmBan()">Забанить</button>
+              <button class="btn sm ok-btn" onclick="pmUnban()">Разбанить</button>
+              <button class="btn sm ghost" onclick="pmKick()">Кикнуть с сервера</button>
+            </div>
+
+            <hr class="sep">
+            <h4>Обслуживание и опасные действия</h4>
+            <div class="btn-row mt-8">
+              <button class="btn sm ghost" onclick="pmProfileAction('heal')">Починить профиль</button>
+              <button class="btn sm warn-btn" onclick="pmProfileAction('reset')">Сбросить прогресс</button>
+              <button class="btn sm danger" onclick="pmDeleteAccount()">Удалить аккаунт навсегда</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PM Tab 2: Resources, VIP & Level -->
+      <div id="pm-resources" class="pm-pane">
+        <div class="kpi-grid sm-kpis" id="pmBalCards"></div>
+
+        <div class="grid-2 mt-14">
+          <div class="subcard">
+            <h4>Добавить / Списать ресурсы (поддерживаются отрицательные числа!)</h4>
+            <div class="form-grid-2 mt-8">
+              <div class="field"><label>Золото (+ / -)</label><input id="pmDG" type="number" value="0"></div>
+              <div class="field"><label>Серебро (+ / -)</label><input id="pmDS" type="number" value="0"></div>
+              <div class="field"><label>Своб. опыт (+ / -)</label><input id="pmDF" type="number" value="0"></div>
+              <div class="field"><label>VIP дней (+ / -)</label><input id="pmDV" type="number" step="0.5" value="0"></div>
+            </div>
+            <div class="preset-row mt-8">
+              <button class="btn xs ghost" onclick="nudge('pmDG', 1000)">+1k Gold</button>
+              <button class="btn xs ghost" onclick="nudge('pmDG', -1000)">-1k Gold</button>
+              <button class="btn xs ghost" onclick="nudge('pmDS', 100000)">+100k Sil</button>
+              <button class="btn xs ghost" onclick="nudge('pmDF', 25000)">+25k FXP</button>
+              <button class="btn xs ghost" onclick="nudge('pmDV', 7)">+7d VIP</button>
+            </div>
+            <div class="field mt-8"><label>Комментарий</label><input id="pmDNote" value="Корректировка администратором"></div>
+            <button class="btn sm primary mt-10" onclick="pmApplyDelta()">Применить +/- изменение</button>
+          </div>
+
+          <div class="subcard">
+            <h4>Установить точные значения и Уровень аккаунта</h4>
+            <div class="form-grid-2 mt-8">
+              <div class="field"><label>Точное Золото (=)</label><input id="pmSG" type="number"></div>
+              <div class="field"><label>Точное Серебро (=)</label><input id="pmSS" type="number"></div>
+              <div class="field"><label>Точный Своб. опыт (=)</label><input id="pmSF" type="number"></div>
+              <div class="field"><label>VIP дней от сейчас (=)</label><input id="pmSV" type="number" step="0.5" placeholder="оставить пустым"></div>
+              <div class="field span-2">
+                <label>Уровень аккаунта (1 – 500)</label>
+                <div class="row-gap">
+                  <input id="pmLevel" type="number" min="1" max="500" style="width:110px">
+                  <button class="btn xs ghost" onclick="document.getElementById('pmLevel').value=1">Ур. 1</button>
+                  <button class="btn xs ghost" onclick="document.getElementById('pmLevel').value=50">Ур. 50</button>
+                  <button class="btn xs ghost" onclick="document.getElementById('pmLevel').value=100">Ур. 100</button>
+                  <button class="btn xs ghost" onclick="document.getElementById('pmLevel').value=500">Ур. 500</button>
+                </div>
+              </div>
+            </div>
+            <div class="btn-row mt-10">
+              <button class="btn sm primary" onclick="pmApplyExact()">Установить точные значения</button>
+              <button class="btn sm danger-ghost" onclick="pmClearVip()">Снять VIP</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PM Tab 3: Commanders -->
+      <div id="pm-commanders" class="pm-pane">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Полководец</th><th>Фракция</th><th>Статус</th><th>Тир (1–10)</th><th>Очки талантов</th><th>Cmd XP</th><th style="text-align:right">Действия</th></tr></thead>
+            <tbody id="pmCmdBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- PM Tab 4: Units -->
+      <div id="pm-units" class="pm-pane">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <input id="pmUnitSearch" placeholder="Поиск отряда..." style="width:200px" oninput="renderPmUnits()">
+            <select id="pmUnitFaction" onchange="renderPmUnits()" style="width:160px"></select>
+            <select id="pmUnitOwn" onchange="renderPmUnits()" style="width:140px">
+              <option value="all">Все отряды</option>
+              <option value="owned">Только открытые</option>
+              <option value="locked">Только закрытые</option>
+            </select>
+          </div>
+          <div class="btn-row">
+            <button class="btn xs ghost" onclick="pmBulkUnits('grant_faction')">Открыть фракцию</button>
+            <button class="btn xs primary" onclick="pmBulkUnits('grant_all')">Открыть ВСЕ 317 отрядов</button>
+          </div>
+        </div>
+        <div class="table-wrap mt-10" style="max-height:420px;overflow-y:auto">
+          <table>
+            <thead><tr><th>Отряд</th><th>Фракция</th><th>Тир</th><th>Статус</th><th>Unit XP</th><th style="text-align:right">Действия</th></tr></thead>
+            <tbody id="pmUnitBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- PM Tab 5: Stats & History -->
+      <div id="pm-stats" class="pm-pane">
+        <div class="subcard">
+          <h4>Боевая статистика и рейтинг (MMR)</h4>
+          <div class="form-grid-3 mt-8">
+            <div class="field"><label>Боёв</label><input id="pmStBat" type="number"></div>
+            <div class="field"><label>Побед</label><input id="pmStWin" type="number"></div>
+            <div class="field"><label>Поражений</label><input id="pmStLoss" type="number"></div>
+            <div class="field"><label>Убийств</label><input id="pmStKills" type="number"></div>
+            <div class="field"><label>Очков</label><input id="pmStScore" type="number"></div>
+            <div class="field"><label>Рейтинг MMR</label><input id="pmStMmr" type="number"></div>
+          </div>
+          <button class="btn sm primary mt-10" onclick="pmSaveStats()">Сохранить статистику</button>
+        </div>
+
+        <div class="subcard mt-14">
+          <h4>Последние начисления и транзакции игрока</h4>
+          <div class="table-wrap mt-8">
+            <table>
+              <thead><tr><th>Время</th><th>Источник</th><th>Выдано</th><th>Комментарий</th></tr></thead>
+              <tbody id="pmHistBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: Create Account -->
+<div id="createPlayerModal" class="modal-backdrop hidden">
+  <div class="modal modal-md">
+    <div class="modal-head">
+      <h3>Создать новый аккаунт</h3>
+      <button class="btn xs ghost" onclick="closeModal('createPlayerModal')">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-grid-2">
+        <div class="field"><label>Логин *</label><input id="cpUser" placeholder="commander_new"></div>
+        <div class="field"><label>Пароль *</label><input id="cpPass" type="password" placeholder="минимум 3 символа"></div>
+        <div class="field"><label>Никнейм</label><input id="cpNick" placeholder="как логин"></div>
+        <div class="field">
+          <label>Роль</label>
+          <select id="cpRole">
+            <option value="player">Игрок</option>
+            <option value="vip">VIP</option>
+            <option value="moderator">Модератор</option>
+            <option value="admin">Администратор</option>
+          </select>
+        </div>
+        <div class="field"><label>Золото (пусто = старт.)</label><input id="cpGold" type="number"></div>
+        <div class="field"><label>Серебро (пусто = старт.)</label><input id="cpSil" type="number"></div>
+        <div class="field"><label>Free XP (пусто = старт.)</label><input id="cpFxp" type="number"></div>
+        <div class="field"><label>VIP дней (пусто = старт.)</label><input id="cpVip" type="number"></div>
+      </div>
+      <div class="btn-row mt-14" style="justify-content:flex-end">
+        <button class="btn sm ghost" onclick="closeModal('createPlayerModal')">Отмена</button>
+        <button class="btn sm primary" onclick="submitCreatePlayer()">Создать аккаунт</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: Pack Inspector -->
+<div id="packModal" class="modal-backdrop hidden">
+  <div class="modal modal-lg">
+    <div class="modal-head">
+      <div>
+        <h3 id="pkTitle">Содержимое .pack</h3>
+        <div id="pkMeta" class="muted sm"></div>
+      </div>
+      <button class="btn xs ghost" onclick="closeModal('packModal')">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="table-wrap" style="max-height:460px;overflow-y:auto">
+        <table>
+          <thead><tr><th>Внутренний путь файла</th><th style="text-align:right">Размер</th></tr></thead>
+          <tbody id="pkBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+<script src="/admin2/assets/i18n.js"></script>
+<script src="/admin2/assets/app.js"></script>
+</body>
+</html>

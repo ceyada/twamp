@@ -1,0 +1,458 @@
+"""
+Authentication, Session Resolution, Launcher API & `twa_mod` Status Handler
+(`server/handlers/auth_handler.py`)
+
+Strictly NO currency modification / cheat endpoints exist here.
+"""
+
+import json
+import time
+from typing import Any
+from aiohttp import web
+
+from server.config import get_catalog_meta, load_server_config, resolve_public_host
+from server.db.database import db
+from server.handlers.mods_handler import list_server_mods
+
+# Fallback IP -> token mapping for initial client requests that do not carry a token yet
+ACTIVE_IP_TOKENS: dict[str, str] = {}
+LAST_LOCAL_TOKEN: str | None = None
+
+
+def bind_ip_token(remote_ip: str | None, token: str):
+    global LAST_LOCAL_TOKEN
+    if not token:
+        return
+    LAST_LOCAL_TOKEN = token
+    if remote_ip:
+        ACTIVE_IP_TOKENS[remote_ip] = token
+        if remote_ip in ("127.0.0.1", "::1", "localhost"):
+            ACTIVE_IP_TOKENS["127.0.0.1"] = token
+            ACTIVE_IP_TOKENS["::1"] = token
+            ACTIVE_IP_TOKENS["localhost"] = token
+
+
+async def read_json_body(request: web.Request) -> dict[str, Any]:
+    if "_cached_json" in request:
+        return request["_cached_json"]
+    data: dict[str, Any] = {}
+    try:
+        raw = request.get("_raw_body")
+        if raw is None and request.body_exists:
+            raw = await request.read()
+            request["_raw_body"] = raw
+        if raw:
+            parsed = json.loads(raw.decode("utf-8", errors="replace"))
+            if isinstance(parsed, dict):
+                data = dict(parsed)
+                # `game.dll` wraps CAMM/CASA/CACUGS/CAPROFILE POST bodies in `{"headers": {...}, "request": {...}}`.
+                # Promote `request` keys to top-level (preserving `headers` & `request`) so all handlers see them seamlessly!
+                req_inner = parsed.get("request")
+                if isinstance(req_inner, dict):
+                    for rk, rv in req_inner.items():
+                        if rk not in ("headers", "request") and rk not in data:
+                            data[rk] = rv
+    except Exception:
+        pass
+    request["_cached_json"] = data
+    return data
+
+
+def resolve_request_user(request: web.Request, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """
+    Resolves the exact player account for an incoming HTTP request:
+      1. `Authorization: Bearer <token>` or `X-Auth-Token` header
+      2. JSON body (`headers.key`, `key`, `netease_token`, `token`, `twas_token`, `access_token`, `steam_ticket`)
+      3. Query parameter `?token=...`
+      4. Explicit `user_id` (`headers.user_id` or `body.user_id`)
+      5. IP session binding (`ACTIVE_IP_TOKENS[request.remote]`)
+      6. Default starter account (`10001`) if local singleplayer bootstrap
+    """
+    body = body or {}
+    headers_obj = body.get("headers") if isinstance(body.get("headers"), dict) else {}
+
+    candidates = [
+        request.headers.get("Authorization"),
+        request.headers.get("X-Auth-Token"),
+        headers_obj.get("key"),
+        body.get("key"),
+        body.get("netease_token"),
+        body.get("token"),
+        body.get("twas_token"),
+        body.get("access_token"),
+        body.get("steam_ticket"),
+        body.get("wg_auth_token"),
+        request.query.get("token"),
+    ]
+
+    for cand in candidates:
+        if cand and str(cand).strip() not in ("", "dummy", "none", "null"):
+            resolved = db.resolve_token(str(cand))
+            if resolved:
+                return resolved
+
+    uid_cand = headers_obj.get("user_id") or body.get("user_id") or request.query.get("user_id")
+    if uid_cand and str(uid_cand).isdigit():
+        acc = db.get_account_by_id(int(uid_cand))
+        if acc:
+            return {
+                "user_id": int(acc["user_id"]),
+                "username": acc["username"],
+                "display_name": acc["display_name"],
+                "token": f"twa_{acc['user_id']}_session",
+                "refresh_token": f"ref_{acc['user_id']}_session",
+            }
+
+    remote = request.remote or ""
+    ip_tok = ACTIVE_IP_TOKENS.get(remote)
+    if ip_tok:
+        resolved = db.resolve_token(ip_tok)
+        if resolved:
+            return resolved
+
+    if remote in ("127.0.0.1", "::1", "localhost") and LAST_LOCAL_TOKEN:
+        resolved = db.resolve_token(LAST_LOCAL_TOKEN)
+        if resolved:
+            return resolved
+
+    # Ensure at least default account 10001 exists
+    fallback = db.resolve_token("token_local_arena_10001")
+    if fallback:
+        return fallback
+
+    return {
+        "user_id": 10001,
+        "username": "Commander",
+        "display_name": "Commander",
+        "token": "twa_10001_default",
+        "refresh_token": "ref_10001_default",
+    }
+
+
+# ------------------------------------------------------------------
+# SA-MP Launcher REST Endpoints (Auth & Server Browser Info)
+# ------------------------------------------------------------------
+async def handle_api_register(request: web.Request) -> web.Response:
+    body = await read_json_body(request)
+    username = str(body.get("username") or "").strip()
+    password = str(body.get("password") or "").strip()
+    try:
+        res = db.register_account(username, password)
+        bind_ip_token(request.remote, res["session_token"])
+        uid_int = int(res["user_id"])
+        from server.plugin_manager import plugin_manager
+        plugin_manager.emit_sync("on_player_register", res)
+        return web.json_response(
+            {
+                "status": "ok",
+                "user_id": uid_int,
+                "username": res["username"],
+                "nickname": res["display_name"],
+                "auth_token": res["session_token"],
+                "session_token": res["session_token"],
+                "refresh_token": res["refresh_token"],
+                "onboarding_seen": db.get_onboarding_seen(uid_int),
+                "vip": db.get_vip_info(uid_int),
+                "balances": db.get_player_balances(uid_int),
+            }
+        )
+    except ValueError as ve:
+        return web.json_response({"status": "error", "message": str(ve)}, status=400)
+    except Exception as e:
+        return web.json_response({"status": "error", "message": str(e)}, status=500)
+
+
+async def handle_api_login(request: web.Request) -> web.Response:
+    body = await read_json_body(request)
+    username = str(body.get("username") or "").strip()
+    password = str(body.get("password") or "").strip()
+    try:
+        res = db.login_account(username, password)
+        bind_ip_token(request.remote, res["session_token"])
+        uid_int = int(res["user_id"])
+        from server.plugin_manager import plugin_manager
+        plugin_manager.emit_sync("on_player_login", res)
+        return web.json_response(
+            {
+                "status": "ok",
+                "user_id": uid_int,
+                "username": res["username"],
+                "nickname": res["display_name"],
+                "auth_token": res["session_token"],
+                "session_token": res["session_token"],
+                "refresh_token": res["refresh_token"],
+                "onboarding_seen": db.get_onboarding_seen(uid_int),
+                "vip": db.get_vip_info(uid_int),
+                "balances": db.get_player_balances(uid_int),
+            }
+        )
+    except ValueError as ve:
+        return web.json_response({"status": "error", "message": str(ve)}, status=401)
+    except Exception as e:
+        return web.json_response({"status": "error", "message": str(e)}, status=500)
+
+
+async def handle_api_account_me(request: web.Request) -> web.Response:
+    tok = (
+        request.headers.get("X-Session-Token")
+        or request.headers.get("Authorization")
+        or request.query.get("token")
+        or ""
+    )
+    resolved = db.resolve_token(str(tok)) if tok else None
+    if not resolved:
+        return web.json_response({"status": "error", "message": "Invalid session token"}, status=401)
+    uid_int = int(resolved["user_id"])
+    return web.json_response(
+        {
+            "status": "ok",
+            "user_id": uid_int,
+            "username": resolved["username"],
+            "nickname": resolved["display_name"],
+            "onboarding_seen": db.get_onboarding_seen(uid_int),
+            "vip": db.get_vip_info(uid_int),
+            "balances": db.get_player_balances(uid_int),
+        }
+    )
+
+
+async def handle_api_set_active_player(request: web.Request) -> web.Response:
+    body = await read_json_body(request)
+    token = str(body.get("token") or body.get("auth_token") or "").strip()
+    resolved = db.resolve_token(token) if token else None
+    if not resolved:
+        return web.json_response({"status": "error", "message": "Invalid session token"}, status=401)
+    bind_ip_token(request.remote, resolved["token"])
+    uid_int = int(resolved["user_id"])
+    return web.json_response(
+        {
+            "status": "ok",
+            "onboarding_seen": db.get_onboarding_seen(uid_int),
+            "vip": db.get_vip_info(uid_int),
+            "active_player": {
+                "user_id": uid_int,
+                "username": resolved["username"],
+                "nickname": resolved["display_name"],
+            },
+        }
+    )
+
+
+def _collect_live_counts(request: web.Request) -> dict[str, Any]:
+    xmpp = request.app.get("xmpp")
+    relay = request.app.get("relay")
+    matchmaker = request.app.get("matchmaker")
+
+    online_ids = xmpp.online_user_ids() if xmpp else set()
+    online_count = len(online_ids)
+    queue_stats = matchmaker.get_queue_counts() if matchmaker else {"players": 0, "territory": 0, "annihilation": 0}
+    active_battles = relay.active_battles_list() if relay else []
+
+    with db._connect() as conn:
+        acc_count = int(conn.execute("SELECT COUNT(*) AS c FROM accounts").fetchone()["c"])
+
+    return {
+        "online_players": online_count,
+        "queue": queue_stats,
+        "active_battles": active_battles,
+        "registered_accounts": acc_count,
+    }
+
+
+async def handle_api_server_info(request: web.Request) -> web.Response:
+    cfg = load_server_config()
+    counts = _collect_live_counts(request)
+    meta = get_catalog_meta()
+    factions = sorted({c["faction"] for c in meta.get("commanders", {}).values()})
+    mods = list_server_mods()
+    return web.json_response(
+        {
+            "status": "ok",
+            "name": cfg.get("server_name", "Total War: Arena — Open Dedicated Server"),
+            "motd": cfg.get("motd", "PvP, Co-op vs AI, Parties & Custom Battles"),
+            "version": "35732",
+            "region": cfg.get("region", "global"),
+            "mode": "PvP / PvE / Custom",
+            "online_players": counts["online_players"],
+            "queued_players": counts["queue"]["players"],
+            "active_battles": len(counts["active_battles"]),
+            "max_players": 200,
+            "registered_accounts": counts["registered_accounts"],
+            "factions": factions,
+            "vip_multiplier": float(cfg.get("vip_reward_multiplier", 1.5)),
+            "external_checkout_url": str((cfg.get("monetization") or {}).get("external_checkout_url") or ""),
+            "mods_count": len(mods),
+            "mods": [{"filename": m["filename"], "size": m["size"], "version": m["version"]} for m in mods],
+            "ports": {
+                "http": int(cfg.get("http_port", 8000)),
+                "xmpp": int(cfg.get("xmpp_port", 5222)),
+                "ping_udp": int(getattr(request.app.get("relay"), "udp_port", cfg.get("ping_udp_port", 55563))),
+                "relay_tcp": int(getattr(request.app.get("relay"), "tcp_port", cfg.get("relay_tcp_port", 55564))),
+                "voice_udp": int(getattr(request.app.get("voice"), "udp_port", cfg.get("voice_udp_port", 55565))),
+            },
+        }
+    )
+
+
+async def handle_twa_mod_status(request: web.Request) -> web.Response:
+    """
+    `GET /api/status` polled by `twa_mod.dll` (`twa_status()` in `twa_mod.lua`).
+    Must use compact JSON formatting so `twa_mod.lua`'s Lua pattern matching
+    (`"mode":"territory"`, `"queue":(%b{})`, `"online":(%d+)`) matches cleanly!
+    """
+    counts = _collect_live_counts(request)
+    battles_out = []
+    for b in counts["active_battles"]:
+        m_type = "territory" if "territory" in str(b.get("map_name", "")).lower() else "annihilation"
+        battles_out.append(
+            {
+                "id": b["battle_id"],
+                "map": b["map_name"],
+                "mode": m_type,
+                "players": b["players"],
+            }
+        )
+
+    payload = {
+        "online": max(1, counts["online_players"]) if counts["online_players"] else 0,
+        "at": int(time.time()),
+        "queue": {
+            "players": counts["queue"]["players"],
+            "modes": {
+                "territory": counts["queue"]["territory"],
+                "annihilation": counts["queue"]["annihilation"],
+            },
+            "allowed": ["territory", "annihilation"],
+        },
+        "battles": battles_out,
+    }
+    return web.Response(
+        text=json.dumps(payload, separators=(",", ":")),
+        content_type="application/json",
+    )
+
+
+async def handle_queue_modes_rpc(request: web.Request) -> web.Response:
+    """
+    `POST /v2/rpc/queue_modes?unwrap` called by `twa_mod.dll`.
+    CRITICAL (`0x10001b5b` in `twa_mod.dll`): the response body MUST begin with `{"modes"`!
+    """
+    body = await read_json_body(request)
+    user = resolve_request_user(request, body)
+    uid = int(user["user_id"])
+
+    if "modes" in body and isinstance(body["modes"], list):
+        modes = db.set_queue_modes(uid, [str(m) for m in body["modes"]])
+    else:
+        modes = db.get_queue_modes(uid)
+
+    compact = json.dumps({"modes": modes}, separators=(",", ":"))
+    return web.Response(text=compact, content_type="application/json")
+
+
+# ------------------------------------------------------------------
+# Game Client Auth Endpoints (`CAUSER` / `CASAG` / `CATNC`)
+# ------------------------------------------------------------------
+def _build_client_auth_payload(request: web.Request, user: dict[str, Any]) -> dict[str, Any]:
+    cfg = load_server_config()
+    host, port = resolve_public_host(request.headers.get("Host"))
+    xmpp_port = int(cfg.get("xmpp_port", 5222))
+
+    uid = str(user["user_id"])
+    nick = str(user.get("display_name") or user.get("username") or f"Commander{uid}")
+    token = str(user.get("token") or f"twa_{uid}_session")
+    refresh = str(user.get("refresh_token") or f"ref_{uid}_session")
+
+    data = {
+        "status": "success",
+        "result": "ok",
+        "backend": "neteasegov",
+        "backend_access_token": token,
+        "backend_user_id": uid,
+        "user_id": uid,
+        "nick": nick,
+        "nickname": nick,
+        "display_name": nick,
+        "twas_token": token,
+        "twas_user_id": uid,
+        "key": token,
+        "access_token": token,
+        "refresh_token": refresh,
+        "expires_at_access": int(time.time()) + 86400 * 30,
+        "casag_url": f"http://{host}:{port}",
+        "wg_id": uid,
+        "wg_auth_token": token,
+        "wg_remember_me": token,
+        "region": str(cfg.get("region", "global")),
+        # XMPP credentials (`0x10c23c80` / `/refresh_xmpp`)
+        "jid": f"{uid}@{host}",
+        "xmpp_jid": f"{uid}@{host}",
+        "xmpp_user": uid,
+        "password": token,
+        "xmpp_password": token,
+        "xmpp_token": token,
+        "xmpp_host": host,
+        "host": host,
+        "xmpp_port": xmpp_port,
+        "port": xmpp_port,
+        "muc_domain": f"conference.{host}",
+        "aws_access_key_id": "local_key",
+        "aws_secret_access_key": "local_secret",
+        "aws_security_token": "local_token",
+    }
+    resp = dict(data)
+    resp["headers"] = {"status": "success", "request_version": 1}
+    resp["response"] = data
+    return resp
+
+
+async def handle_game_auth(request: web.Request) -> web.Response:
+    body = await read_json_body(request)
+    user = resolve_request_user(request, body)
+    uid_int = int(user["user_id"])
+    ban = db.check_ban_status(uid_int)
+    if ban["is_banned"]:
+        return web.json_response(
+            {
+                "status": "error",
+                "result": "banned",
+                "error": "account_banned",
+                "message": f"Аккаунт заблокирован: {ban['ban_reason']}",
+                "ban_until": ban["ban_until"],
+            },
+            status=403,
+        )
+    bind_ip_token(request.remote, user["token"])
+    return web.json_response(_build_client_auth_payload(request, user))
+
+
+async def handle_netease_id_lookup(request: web.Request) -> web.Response:
+    """
+    Translates a platform/voice user ID (`GET /local-usermap.<host>/neteaseid/<uid>` or `/neteaseid/<uid>`)
+    into an Arena `ca` user ID.
+    CRITICAL (`game.dll @ 0x10bf57cc`): `F2pServerInterface` parses the raw response with
+    `sscanf(body, "{\"ca\":\"%[^\"]\"}", out)` — compact JSON with NO spaces and key `"ca"` first!
+    """
+    uid_str = str(request.match_info.get("uid") or "10001").strip()
+    acc = db.get_account_by_id(uid_str)
+    uid_int = int(acc["user_id"]) if acc else (int(uid_str) if uid_str.isdigit() else 10001)
+    compact = json.dumps({"ca": str(uid_int)}, separators=(",", ":"))
+    return web.Response(text=compact, content_type="application/json")
+
+
+async def handle_tnc(request: web.Request) -> web.Response:
+    body = await read_json_body(request)
+    user = resolve_request_user(request, body)
+    uid = str(user["user_id"])
+    return web.json_response(
+        {
+            "status": "success",
+            "result": "ok",
+            "user_id": uid,
+            "document_id": "1",
+            "source": "twa",
+            "accepted": True,
+            "terms_accepted": True,
+            "request": {"user_id": uid, "document_id": "1"},
+        }
+    )
