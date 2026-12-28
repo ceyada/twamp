@@ -17,6 +17,8 @@ Usage:
   python tools/build_ru_loc_pack.py [path/to/local_en.pack]
 """
 
+import collections
+import hashlib
 import json
 import os
 import re
@@ -90,32 +92,96 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"^You are in the top %.1f%% of players$", re.I), r"Вы входите в топ %.1f%% игроков"),
     (re.compile(r"^ACCEPT ALL \((\d+)\)$"), r"ПРИНЯТЬ ВСЕ (\1)"),
     (re.compile(r"^BATTLE\nREWARDS$"), "НАГРАДЫ\nЗА БОЙ"),
+    (re.compile(r"^%dh %dm$"), "%dч %dм"),
+    (re.compile(r"^%dd %dh$"), "%dд %dч"),
+    (re.compile(r"^(\d+)d (\d+)h$"), r"\1д \2ч"),
 ]
+
+_ROMAN_SUFFIX_RE = re.compile(r"^(.+?)\s+(I|II|III|IV|V|VI|VII|VIII|IX|X)$")
+_KEEP_TOKEN_RE = re.compile(r"(\[\[[^\]]+\]\]|%(?:[-+0-9.*]*[dsfnu%])|\\[ntr])")
+_TAG_RE = re.compile(r"\[\[[^\]]+\]\]")
+_FMT_RE = re.compile(r"%(?:[-+0-9.*]*[dsfnu%])")
+
+
+def _text_hash(trimmed_lower: str) -> str:
+    return hashlib.sha1(trimmed_lower.encode("utf-8")).hexdigest()[:16]
 
 
 def _match_case(src: str, dst: str) -> str:
-    # Preserve ALL-CAPS for Roman uppercase headers/buttons (ignoring [[...]] tags)
-    stripped = re.sub(r"\[\[[^\]]+\]\]", "", src).strip()
+    # Preserve ALL-CAPS for Roman uppercase headers/buttons without ever uppercasing
+    # [[col:...]] tags, printf specifiers (%d/%s/%n), or escape sequences (\n).
+    stripped = _KEEP_TOKEN_RE.sub("", src).strip()
     letters = [c for c in stripped if c.isalpha()]
     if len(letters) >= 2 and all(c.isupper() for c in letters):
-        # Uppercase outside [[...]] tags
-        parts = re.split(r"(\[\[[^\]]+\]\])", dst)
-        return "".join(p if p.startswith("[[") else p.upper() for p in parts)
+        parts = _KEEP_TOKEN_RE.split(dst)
+        return "".join(
+            p if (i % 2 == 1) else p.upper()
+            for i, p in enumerate(parts)
+        )
     return dst
 
 
-def translate_entry(key: str, val: str, by_key: dict[str, str], by_en: dict[str, str]) -> str | None:
+def _lookup_direct(
+    trimmed: str,
+    by_en: dict[str, str],
+    by_hash: dict[str, str],
+) -> str | None:
+    low = trimmed.lower()
+    if low in by_en:
+        return _match_case(trimmed, by_en[low])
+    h = _text_hash(low)
+    if h in by_hash:
+        return _match_case(trimmed, by_hash[h])
+    for rx, repl in _PATTERNS:
+        if rx.match(trimmed):
+            return _match_case(trimmed, rx.sub(repl, trimmed))
+    return None
+
+
+def translate_entry(
+    key: str,
+    val: str,
+    by_key: dict[str, str],
+    by_en: dict[str, str],
+    by_hash: dict[str, str] | None = None,
+) -> str | None:
     if key in by_key:
         return by_key[key]
     trimmed = val.strip()
     if not trimmed:
         return None
-    low = trimmed.lower()
-    if low in by_en:
-        return _match_case(trimmed, by_en[low])
-    for rx, repl in _PATTERNS:
-        if rx.match(trimmed):
-            return _match_case(trimmed, rx.sub(repl, trimmed))
+    bh = by_hash or {}
+
+    direct = _lookup_direct(trimmed, by_en, bh)
+    if direct is not None:
+        return direct
+
+    # Support tiered Roman-numeral suffix (e.g. `Dog Whistle X` -> `Свисток для псов X`)
+    m_rom = _ROMAN_SUFFIX_RE.match(trimmed)
+    if m_rom:
+        base_tr = _lookup_direct(m_rom.group(1).strip(), by_en, bh)
+        if base_tr is not None:
+            return f"{base_tr} {m_rom.group(2)}"
+
+    # Support `||`-delimited multi-part lists (e.g. strengths/weaknesses phrases)
+    if "||" in trimmed:
+        parts = trimmed.split("||")
+        out_parts: list[str] = []
+        any_changed = False
+        for part in parts:
+            pt = part.strip()
+            if not pt:
+                out_parts.append(part)
+                continue
+            ptr = _lookup_direct(pt, by_en, bh)
+            if ptr is not None:
+                out_parts.append(ptr)
+                any_changed = True
+            else:
+                out_parts.append(part)
+        if any_changed:
+            return "||".join(out_parts)
+
     return None
 
 
@@ -125,7 +191,7 @@ def build_loc_binary(rows: list[tuple[str, str, int]]) -> bytes:
     for k, v, fl in rows:
         kb = k.encode("utf-16le")
         vb = v.encode("utf-16le")
-        buf += struct.pack("<H", len(k)) + kb + struct.pack("<H", len(v)) + vb + bytes([fl])
+        buf += struct.pack("<H", len(kb) // 2) + kb + struct.pack("<H", len(vb) // 2) + vb + bytes([fl])
     return bytes(buf)
 
 
@@ -158,19 +224,29 @@ def main():
         raw_dict = json.load(f)
     by_key = dict(raw_dict.get("by_key") or {})
     by_en = {k.strip().lower(): v for k, v in (raw_dict.get("by_english") or {}).items()}
+    by_hash = dict(raw_dict.get("by_hash") or {})
 
     locs = read_local_en_locs(local_en)
     translated_rows: list[tuple[str, str, int]] = []
     seen_keys: set[str] = set()
     per_file_hits: dict[str, int] = {}
+    qa_warnings = 0
 
     for fname, rows in sorted(locs.items()):
         hits = 0
         for k, v, fl in rows:
             if k in seen_keys:
                 continue
-            ru = translate_entry(k, v, by_key, by_en)
+            ru = translate_entry(k, v, by_key, by_en, by_hash)
             if ru is not None and ru != v:
+                # Strict safety check: never emit a broken tag or printf specifier into the pack
+                if (
+                    collections.Counter(_TAG_RE.findall(v)) != collections.Counter(_TAG_RE.findall(ru))
+                    or collections.Counter(_FMT_RE.findall(v)) != collections.Counter(_FMT_RE.findall(ru))
+                    or v.count("||") != ru.count("||")
+                ):
+                    qa_warnings += 1
+                    continue
                 translated_rows.append((k, ru, fl))
                 seen_keys.add(k)
                 hits += 1
@@ -183,10 +259,10 @@ def main():
     sz = build_pfh4_mod_pack(OUT_PACK_PATH, [("text\\db\\!!!_twa_ru.loc", loc_bin)])
 
     print(f"[OK] Built pure-Russian overlay pack: {OUT_PACK_PATH}")
-    print(f"     Translated keys: {len(translated_rows)} across {len(per_file_hits)} vanilla .loc tables")
+    print(f"     Translated keys: {len(translated_rows)} across {len(per_file_hits)} vanilla .loc tables (qa_skipped={qa_warnings})")
     print(f"     Pack size: {sz / 1024:.1f} KB (PFH4 mod, zero English fallback bloat)")
-    for fn, h in sorted(per_file_hits.items(), key=lambda x: -x[1])[:15]:
-        print(f"       {h:4d}  {fn}")
+    for fn, h in sorted(per_file_hits.items(), key=lambda x: -x[1])[:25]:
+        print(f"       {h:5d}  {fn}")
 
 
 if __name__ == "__main__":
