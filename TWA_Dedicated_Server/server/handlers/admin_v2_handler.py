@@ -306,13 +306,25 @@ async def handle_admin2_player_update(request: web.Request) -> web.Response:
         return web.json_response({"status": "error", "message": "Некорректный ID игрока."}, status=400)
     body = await read_json_body(request)
     try:
-        def _opt_int(k):
-            v = body.get(k)
-            return None if v in (None, "") else int(v)
+        MAX_CUR = 9_000_000_000_000  # Keep well within SQLite signed 64-bit INTEGER even after x100 cents scaling
 
-        def _opt_float(k):
+        def _opt_int(k, max_abs=MAX_CUR):
             v = body.get(k)
-            return None if v in (None, "") else float(v)
+            if v in (None, ""):
+                return None
+            iv = int(v)
+            return max(-max_abs, min(max_abs, iv))
+
+        def _delta_int(k, max_abs=MAX_CUR):
+            iv = int(body.get(k) or 0)
+            return max(-max_abs, min(max_abs, iv))
+
+        def _opt_float(k, max_abs=36500.0):
+            v = body.get(k)
+            if v in (None, ""):
+                return None
+            fv = float(v)
+            return max(-max_abs, min(max_abs, fv))
 
         det = db_mod.db.update_player_admin(
             int(uid_s),
@@ -324,11 +336,11 @@ async def handle_admin2_player_update(request: web.Request) -> web.Response:
             set_free_xp=_opt_int("set_free_xp"),
             set_vip_days=_opt_float("set_vip_days"),
             clear_vip=bool(body.get("clear_vip", False)),
-            delta_gold=int(body.get("delta_gold") or 0),
-            delta_silver=int(body.get("delta_silver") or 0),
-            delta_free_xp=int(body.get("delta_free_xp") or 0),
-            delta_vip_days=float(body.get("delta_vip_days") or 0),
-            player_level=_opt_int("player_level"),
+            delta_gold=_delta_int("delta_gold"),
+            delta_silver=_delta_int("delta_silver"),
+            delta_free_xp=_delta_int("delta_free_xp"),
+            delta_vip_days=max(-36500.0, min(36500.0, float(body.get("delta_vip_days") or 0))),
+            player_level=_opt_int("player_level", max_abs=500),
             stats=body.get("stats") if isinstance(body.get("stats"), dict) else None,
             note=str(body.get("note") or "Админка v2"),
         )

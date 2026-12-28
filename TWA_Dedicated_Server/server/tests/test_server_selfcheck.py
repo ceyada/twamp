@@ -160,17 +160,98 @@ async def main():
                 assert chk["status"] == "battle_ready"
             print("[OK 3/10] Dual XMPP & 2-Player PvP Matchmaking")
 
-            # 4. CAReconn01 Battle Relay Handshake
+            # 4. CAReconn01 Battle Relay Handshake + Mid-Battle TCP Drop & Seamless Reconnect Replay!
+            async def _send_framed(w, mid_b: int, pay_b: bytes) -> int:
+                inner = struct.pack("<BH", mid_b, 3 + len(pay_b)) + pay_b
+                w.write(struct.pack("<H", len(inner)) + inner)
+                await w.drain()
+                return len(inner)
+
+            rx_stream_buf = bytearray()
+            rx_total = [0]
+
+            async def _read_tracked(r) -> tuple[int, bytes]:
+                while True:
+                    if len(rx_stream_buf) >= 3:
+                        mlen = struct.unpack_from("<H", rx_stream_buf, 1)[0]
+                        if len(rx_stream_buf) >= mlen:
+                            m_id = rx_stream_buf[0]
+                            m_pay = bytes(rx_stream_buf[3:mlen])
+                            del rx_stream_buf[:mlen]
+                            return m_id, m_pay
+                    hdr = struct.unpack("<H", await asyncio.wait_for(r.readexactly(2), timeout=3.0))[0]
+                    if hdr == 0:
+                        continue
+                    chunk = await asyncio.wait_for(r.readexactly(hdr), timeout=3.0)
+                    rx_total[0] += hdr
+                    rx_stream_buf.extend(chunk)
+
+            sid, sec = 54082228209999, 0xCAFEBABE12345678
             rr, rw = await asyncio.open_connection("127.0.0.1", relay.tcp_port)
-            rw.write(CARECONN_MAGIC + struct.pack("<BQQIQ", 0, 1, 2, 0, 0))
+            rw.write(CARECONN_MAGIC + struct.pack("<BQQIQ", 0, sid, sec, 0, 0))
             await rw.drain()
-            assert (await rr.readexactly(17))[0] == 0
-            mid, pay = await relay_read_inner(rr)
+            st0, srx0, to0 = struct.unpack("<BQQ", await rr.readexactly(17))
+            assert st0 == 0 and srx0 == 0 and to0 == 30000
+
+            c_tx = 0
+            mid, pay = await _read_tracked(rr)
             assert mid == 0x0D and struct.unpack("<I", pay)[0] == PROTOCOL_MESSAGE_VERSION
+
+            # Create ad-hoc 1-player battle room, join, load & start ticking!
+            join_pay = (
+                struct.pack("<I", PROTOCOL_MESSAGE_VERSION)
+                + b"9001".ljust(37, b"\x00")
+                + struct.pack("<Q", 0x00002329AABBCCDD)
+                + b"10001".ljust(37, b"\x00")
+                + bytes([1])
+            )
+            c_tx += await _send_framed(rw, 0x00, join_pay)
+            mid, pay = await _read_tracked(rr)
+            assert mid == 0x00  # GAME_CONFIRM
+
+            c_tx += await _send_framed(rw, 0x01, struct.pack("<I", 4) + b"\x01ABC")
+            mid, _ = await _read_tracked(rr); assert mid == 0x02  # GAME_JOIN_PAYLOADS
+            mid, _ = await _read_tracked(rr); assert mid == 0x01  # GAME_JOINING_CLOSED
+
+            c_tx += await _send_framed(rw, 0x05, b"")  # READY_FOR_TICKING
+            mid, _ = await _read_tracked(rr); assert mid == 0x08  # PLAYER_FINISHED_LOADING
+            mid, _ = await _read_tracked(rr); assert mid == 0x03  # GAME_TICKING
+            mid, pay = await _read_tracked(rr)
+            assert mid == 0x05 and struct.unpack("<I", pay)[0] == 1  # Tick #1
+
+            # HARD-DROP TCP mid-battle and wait 350ms while ticks #2..#4 accumulate in TX replay buffer!
             rw.close()
+            await asyncio.sleep(0.35)
+
+            # Reconnect with is_reconnect=1, same (sid, sec), and exact rx_total!
+            rr2, rw2 = await asyncio.open_connection("127.0.0.1", relay.tcp_port)
+            rw2.write(CARECONN_MAGIC + struct.pack("<BQQIQ", 1, sid, sec, 1, rx_total[0]))
+            await rw2.drain()
+            st1, srx1, to1 = struct.unpack("<BQQ", await rr2.readexactly(17))
+            assert st1 == 0 and srx1 == c_tx and to1 == 30000, f"Reconnect reply mismatch: st={st1} srx={srx1} expected={c_tx}"
+
+            # Verify missed ticks #2, #3, #4 + live #5 replay seamlessly WITHOUT duplicate 0x0D!
+            replayed_ticks = []
+            for _ in range(4):
+                mid, pay = await _read_tracked(rr2)
+                assert mid == 0x05, f"Expected TICK_END 0x05 after reconnect, got 0x{mid:02x}"
+                replayed_ticks.append(struct.unpack("<I", pay)[0])
+            assert replayed_ticks == [2, 3, 4, 5], f"Tick continuity broken after reconnect: {replayed_ticks}"
+
+            # Also verify half-open reconnect (new socket arrives BEFORE old socket closes!)
+            rr3, rw3 = await asyncio.open_connection("127.0.0.1", relay.tcp_port)
+            rw3.write(CARECONN_MAGIC + struct.pack("<BQQIQ", 1, sid, sec, 2, rx_total[0]))
+            await rw3.drain()
+            st2, srx2, _ = struct.unpack("<BQQ", await rr3.readexactly(17))
+            assert st2 == 0 and srx2 == c_tx
+            mid, pay = await _read_tracked(rr3)
+            assert mid == 0x05 and struct.unpack("<I", pay)[0] == 6, f"Half-open reconnect tick mismatch: {mid}, {pay!r}"
+
+            rw2.close()
+            rw3.close()
             n1_w.close()
             n2_w.close()
-            print("[OK 4/10] TCP CAReconn01 Lockstep Battle Relay")
+            print("[OK 4/11] TCP CAReconn01 Lockstep Battle Relay + Mid-Battle & Half-Open Reconnect Replay")
 
             # 5. Monetization, Admin API, Promo Codes & HMAC Webhook
             mcfg = load_server_config().get("monetization") or {}

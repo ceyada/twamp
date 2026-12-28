@@ -49,6 +49,9 @@ logger = logging.getLogger("twa.relay")
 
 CARECONN_MAGIC = b"CAReconn01\x00"  # 11 bytes verified at 0x10c5774e..0x10c57776!
 CARECONN_ACK_WINDOW = 1000  # 0x3e8 bytes per 0x0000 ACK verified at 0x10c576ad & 0x10c5b8a3!
+CARECONN_TIMEOUT_MS = 30000  # 30s reconnect window advertised in 17B server reply
+RECONNECT_GRACE_SEC = 35.0  # Server keeps room & TX replay buffer alive slightly longer than 30s client timeout
+MAX_TX_REPLAY_BUF = 1_048_576  # 1 MiB sliding server->client inner byte replay buffer (~4+ hours of battle ticks)
 PROTOCOL_MESSAGE_VERSION = 27  # 0x1b verified at 0x10bf3a43 & 0x10bcd395!
 
 
@@ -98,51 +101,85 @@ class ActiveBattleRoom:
 
 
 class RelayClientConn:
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, conn_id: int):
-        self.reader = reader
-        self.writer = writer
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        conn_id: int,
+        session_id: int = 0,
+        session_secret: int = 0,
+    ):
+        self.reader: asyncio.StreamReader | None = reader
+        self.writer: asyncio.StreamWriter | None = writer
         self.conn_id = conn_id
+        self.session_id = session_id
+        self.session_secret = session_secret
         self.rx_bytes = 0
         self.last_ack_sent = 0
         self.tx_bytes = 0
-        self.closed = False
+        self.tx_buf = bytearray()
+        self.tx_buf_base = 0
+        self.inner_buf = bytearray()
+        self.generation = 0
+        self.disconnected = False
+        self.permanently_closed = False
+        self.grace_task: asyncio.Task | None = None
         self.room: ActiveBattleRoom | None = None
         self.slot: BattlePlayerSlot | None = None
         self._write_lock = asyncio.Lock()
 
+    @property
+    def closed(self) -> bool:
+        return self.permanently_closed
+
+    @closed.setter
+    def closed(self, val: bool) -> None:
+        self.permanently_closed = bool(val)
+
     async def send_inner_msg(self, msg_id: int, payload: bytes = b""):
         """
-        Sends an inner `command_relay_client.cpp` message (`[msg_id: u8, total_len: u16_le, payload...]`)
-        wrapped inside a `CAReconn01` data chunk (`[chunk_len: u16_le, inner_bytes...]`).
+        Appends an inner `command_relay_client.cpp` message (`[msg_id: u8, total_len: u16_le, payload...]`)
+        to the reliable CAReconn01 replay buffer and transmits it as a framed chunk if connected.
+        During temporary TCP disconnects (35s grace window), messages remain queued in `tx_buf`
+        and are replayed verbatim from `client_rx_bytes` upon `is_reconnect=1`!
         """
-        if self.closed:
+        if self.permanently_closed:
             return
         total_len = 3 + len(payload)
         inner = struct.pack("<BH", msg_id, total_len) + payload
-        # CAReconn01 chunk header: uint16_le length (split if > 0x4000 just in case)
         frame = struct.pack("<H", len(inner)) + inner
         async with self._write_lock:
-            if self.closed:
+            if self.permanently_closed:
+                return
+            self.tx_buf.extend(inner)
+            self.tx_bytes += len(inner)
+            if len(self.tx_buf) > MAX_TX_REPLAY_BUF:
+                trim = len(self.tx_buf) - MAX_TX_REPLAY_BUF
+                del self.tx_buf[:trim]
+                self.tx_buf_base += trim
+            if self.disconnected or self.writer is None:
                 return
             try:
                 self.writer.write(frame)
-                self.tx_bytes += len(inner)
                 await self.writer.drain()
             except Exception:
-                self.closed = True
+                # Socket broke transiently — detach so CAReconn01 reconnect can replay from tx_buf!
+                self.disconnected = True
+                self.writer = None
 
     async def send_ack(self):
-        if self.closed:
+        if self.permanently_closed or self.disconnected or self.writer is None:
             return
         # Verified at `0x10c576cf` & `0x10c5b89a`: 2 zero bytes (`0x0000`) ACK 1000 (`0x3e8`) received bytes!
         async with self._write_lock:
-            if self.closed:
+            if self.permanently_closed or self.disconnected or self.writer is None:
                 return
             try:
                 self.writer.write(b"\x00\x00")
                 await self.writer.drain()
             except Exception:
-                self.closed = True
+                self.disconnected = True
+                self.writer = None
 
 
 class BattleRelayServer:
@@ -158,6 +195,7 @@ class BattleRelayServer:
         self.rooms: dict[int, ActiveBattleRoom] = {}
         self.rooms_by_key: dict[str, ActiveBattleRoom] = {}
         self.rooms_by_str_id: dict[str, ActiveBattleRoom] = {}
+        self.sessions: dict[tuple[int, int], RelayClientConn] = {}
 
     async def start(self):
         loop = asyncio.get_running_loop()
@@ -186,6 +224,11 @@ class BattleRelayServer:
         )
 
     async def stop(self):
+        for conn in list(self.sessions.values()):
+            conn.permanently_closed = True
+            if conn.grace_task:
+                conn.grace_task.cancel()
+        self.sessions.clear()
         for room in list(self.rooms.values()):
             room.finished = True
             if room.tick_task:
@@ -302,61 +345,149 @@ class BattleRelayServer:
 
         is_reconnect = hs[11]
         session_id, session_secret, reconnect_seq, client_rx_bytes = struct.unpack_from("<QQIQ", hs, 12)
-        assigned_id = self._next_conn_id
-        self._next_conn_id += 1
+        sess_key = (session_id, session_secret)
+        peer = writer.get_extra_info("peername")
 
-        conn = RelayClientConn(reader, writer, assigned_id)
-        logger.info(
-            f"[Relay] TCP CAReconn01 connect peer={writer.get_extra_info('peername')} "
-            f"reconn={is_reconnect} sid={session_id} seq={reconnect_seq} rx={client_rx_bytes} -> conn_id={assigned_id}"
-        )
+        if is_reconnect:
+            conn = self.sessions.get(sess_key)
+            if (
+                conn is None
+                or conn.permanently_closed
+                or client_rx_bytes < conn.tx_buf_base
+                or client_rx_bytes > conn.tx_bytes
+            ):
+                logger.warning(
+                    f"[Relay] TCP CAReconn01 REJECTED peer={peer} sid={session_id} seq={reconnect_seq} "
+                    f"rx={client_rx_bytes} (session_found={conn is not None}, "
+                    f"tx_range={f'{conn.tx_buf_base}..{conn.tx_bytes}' if conn else 'n/a'})"
+                )
+                try:
+                    writer.write(struct.pack("<BQQ", 1, 0, 0))
+                    await writer.drain()
+                except Exception:
+                    pass
+                writer.close()
+                return
 
-        # Reply 17B CAReconn01 server handshake (`status=0`, `server_rx=0`, `timeout=30000`)
-        writer.write(struct.pack("<BQQ", 0, 0, 30000))
-        await writer.drain()
+            if conn.grace_task:
+                conn.grace_task.cancel()
+                conn.grace_task = None
 
-        # Immediately send SERVER_MESSAGE_VERSION (`0x0D`, version = 27 / `0x1b`, `0x10bcd360`)!
-        await conn.send_inner_msg(0x0D, struct.pack("<I", PROTOCOL_MESSAGE_VERSION))
+            async with conn._write_lock:
+                conn.generation += 1
+                my_gen = conn.generation
+                old_writer = conn.writer
+                conn.reader = reader
+                conn.writer = writer
+                conn.disconnected = False
+                # Sync server ACK baseline with client's reset (`0x10c4d460`: tx_acked = server_rx)
+                conn.last_ack_sent = conn.rx_bytes
+                if old_writer is not None and old_writer is not writer:
+                    try:
+                        old_writer.close()
+                    except Exception:
+                        pass
 
-        inner_buf = bytearray()
+                # Reply 17B CAReconn01 server handshake with EXACT `conn.rx_bytes` (`0x10c4d3e8..0x10c4d42b`)!
+                writer.write(struct.pack("<BQQ", 0, conn.rx_bytes, CARECONN_TIMEOUT_MS))
+
+                # Replay ALL missed server->client inner bytes since `client_rx_bytes` in framed chunks!
+                replay_off = client_rx_bytes - conn.tx_buf_base
+                replay_data = bytes(conn.tx_buf[replay_off:])
+                for pos in range(0, len(replay_data), 8192):
+                    seg = replay_data[pos : pos + 8192]
+                    writer.write(struct.pack("<H", len(seg)) + seg)
+                await writer.drain()
+
+            logger.info(
+                f"[Relay] TCP CAReconn01 RESUMED peer={peer} sid={session_id} seq={reconnect_seq} "
+                f"server_rx={conn.rx_bytes} client_rx={client_rx_bytes} replayed={len(replay_data)}B "
+                f"room=#{conn.room.battle_id if conn.room else 0}"
+            )
+        else:
+            assigned_id = self._next_conn_id
+            self._next_conn_id += 1
+            conn = RelayClientConn(
+                reader,
+                writer,
+                assigned_id,
+                session_id=session_id,
+                session_secret=session_secret,
+            )
+            my_gen = conn.generation
+            self.sessions[sess_key] = conn
+            logger.info(
+                f"[Relay] TCP CAReconn01 connect peer={peer} "
+                f"reconn=0 sid={session_id} seq={reconnect_seq} rx={client_rx_bytes} -> conn_id={assigned_id}"
+            )
+
+            # Reply 17B CAReconn01 server handshake (`status=0`, `server_rx=0`, `timeout=30000`)
+            writer.write(struct.pack("<BQQ", 0, 0, CARECONN_TIMEOUT_MS))
+            await writer.drain()
+
+            # Immediately send SERVER_MESSAGE_VERSION (`0x0D`, version = 27 / `0x1b`, `0x10bcd360`)!
+            await conn.send_inner_msg(0x0D, struct.pack("<I", PROTOCOL_MESSAGE_VERSION))
+
         try:
-            while not conn.closed:
+            while not conn.permanently_closed and conn.generation == my_gen:
                 hdr_bytes = await reader.readexactly(2)
                 hdr = struct.unpack("<H", hdr_bytes)[0]
                 if hdr == 0:
                     continue
                 chunk = await reader.readexactly(hdr)
+                if conn.generation != my_gen:
+                    break
                 conn.rx_bytes += hdr
                 while conn.rx_bytes - conn.last_ack_sent >= CARECONN_ACK_WINDOW:
                     conn.last_ack_sent += CARECONN_ACK_WINDOW
                     await conn.send_ack()
 
-                inner_buf.extend(chunk)
-                while len(inner_buf) >= 3:
+                conn.inner_buf.extend(chunk)
+                while len(conn.inner_buf) >= 3:
                     # Verified format: `[msg_id: u8, total_len: u16_le, payload...]`
-                    msg_id = inner_buf[0]
-                    msg_len = struct.unpack_from("<H", inner_buf, 1)[0]
+                    msg_id = conn.inner_buf[0]
+                    msg_len = struct.unpack_from("<H", conn.inner_buf, 1)[0]
                     if msg_len < 3:
-                        logger.warning(f"[Relay] Malformed inner msg conn={assigned_id} id=0x{msg_id:02x} len={msg_len}")
-                        del inner_buf[:3]
+                        logger.warning(f"[Relay] Malformed inner msg conn={conn.conn_id} id=0x{msg_id:02x} len={msg_len}")
+                        del conn.inner_buf[:3]
                         continue
-                    if len(inner_buf) < msg_len:
+                    if len(conn.inner_buf) < msg_len:
                         break
-                    payload = bytes(inner_buf[3:msg_len])
-                    del inner_buf[:msg_len]
+                    payload = bytes(conn.inner_buf[3:msg_len])
+                    del conn.inner_buf[:msg_len]
                     await self._handle_inner_message(conn, msg_id, payload)
-        except (asyncio.IncompleteReadError, ConnectionResetError, asyncio.CancelledError):
+        except (asyncio.IncompleteReadError, ConnectionResetError, BrokenPipeError, OSError, asyncio.CancelledError):
             pass
         except Exception as e:
-            logger.info(f"[Relay] Conn {assigned_id} closed with error: {e}")
+            logger.info(f"[Relay] Conn {conn.conn_id} closed with error: {e}")
         finally:
-            conn.closed = True
-            await self._on_client_disconnect(conn)
             try:
                 writer.close()
                 await writer.wait_closed()
             except Exception:
                 pass
+            # Only start grace window if we were NOT superseded by a newer reconnect socket!
+            if conn.generation == my_gen and not conn.permanently_closed:
+                conn.disconnected = True
+                if conn.writer is writer:
+                    conn.writer = None
+                grace_s = RECONNECT_GRACE_SEC if conn.room is not None else 10.0
+                logger.info(
+                    f"[Relay] Conn {conn.conn_id} (sid={conn.session_id}) TCP dropped; "
+                    f"keeping session alive for {grace_s:.0f}s reconnect grace window"
+                )
+                conn.grace_task = asyncio.create_task(self._grace_disconnect_timeout(conn, my_gen, grace_s))
+
+    async def _grace_disconnect_timeout(self, conn: RelayClientConn, expected_gen: int, grace_s: float):
+        try:
+            await asyncio.sleep(grace_s)
+        except asyncio.CancelledError:
+            return
+        if conn.generation != expected_gen or not conn.disconnected or conn.permanently_closed:
+            return
+        conn.permanently_closed = True
+        self.sessions.pop((conn.session_id, conn.session_secret), None)
+        await self._on_client_disconnect(conn)
 
     async def _handle_inner_message(self, conn: RelayClientConn, msg_id: int, payload: bytes):
         # 0x04: CLIENT_MESSAGE_KEEP_ALIVE (`0x10bf3b40`) -> reply 0x06 SERVER_MESSAGE_KEEP_ALIVE (`0x10bccbc0`)
