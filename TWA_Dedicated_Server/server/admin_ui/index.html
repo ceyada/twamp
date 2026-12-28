@@ -623,6 +623,37 @@
             </div>
           </div>
         </div>
+
+        <div class="card mt-16">
+          <div class="card-head">
+            <div>
+              <h3>Хранение данных, ротация логов и автоочистка</h3>
+              <div class="muted sm">Результаты боёв хранятся на диске в SQLite (0 байт в RAM). Значение <code>0</code> отключает лимит для выбранного параметра; избранные реплеи никогда не удаляются.</div>
+            </div>
+            <label class="chk"><input id="mntEnabled" type="checkbox"> Автоочистка включена</label>
+          </div>
+
+          <div id="mntStatsBox" class="kv-list mt-10"></div>
+
+          <div class="form-grid-3 mt-12">
+            <div class="field"><label>Интервал очистки (мин)</label><input id="mntInterval" type="number" min="5" max="1440"></div>
+            <div class="field"><label>Макс. размер server.log (МБ)</label><input id="mntLogMb" type="number" min="1" max="500"></div>
+            <div class="field"><label>Архивов лога (шт.)</label><input id="mntLogBackups" type="number" min="0" max="20"></div>
+            <div class="field"><label>Результаты боёв (дней, 0=всегда)</label><input id="mntBrDays" type="number" min="0" max="3650"></div>
+            <div class="field"><label>История реплеев (дней, 0=всегда)</label><input id="mntRepDays" type="number" min="0" max="3650"></div>
+            <div class="field"><label>Макс. реплеев на игрока (0=∞)</label><input id="mntRepMax" type="number" min="0" max="5000"></div>
+            <div class="field"><label>Сессии входа (дней, 0=всегда)</label><input id="mntSesDays" type="number" min="0" max="3650"></div>
+            <div class="field"><label>Макс. сессий на игрока (0=∞)</label><input id="mntSesMax" type="number" min="0" max="200"></div>
+            <div class="field"><label>Журнал аудита (дней, 0=всегда)</label><input id="mntAudDays" type="number" min="0" max="3650"></div>
+          </div>
+
+          <div class="btn-row mt-14">
+            <button class="btn primary" onclick="saveMaintenanceSettings()">Сохранить настройки очистки</button>
+            <button class="btn ghost" onclick="runMaintenanceNow(false)">Очистить сейчас</button>
+            <button class="btn ghost" onclick="runMaintenanceNow(true)">Очистить + сжать БД (VACUUM)</button>
+          </div>
+          <div id="mntLastRunBox" class="muted sm mt-8"></div>
+        </div>
       </section>
 
     </div>

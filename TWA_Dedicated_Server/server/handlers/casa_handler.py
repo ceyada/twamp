@@ -19,11 +19,18 @@ from server.handlers.auth_handler import read_json_body, resolve_request_user
 
 logger = logging.getLogger("twa.casa")
 
-# Tracks enrolled players and completed battle results (`battle_key -> dict`)
+# Bounded in-memory deduplication caches for active battle arbitration (results are stored on disk in SQLite!)
 BATTLE_ENROLLMENTS: dict[str, set[str]] = {}
 REWARDED_USER_BATTLES: set[tuple[str, str]] = set()
-SAVED_BATTLE_RESULTS: dict[str, dict[str, Any]] = {}
-LAST_USER_BATTLE_RESULT: dict[str, dict[str, Any]] = {}
+_MAX_ARBITRATION_MEM = 2000
+
+
+def _trim_arbitration_sets() -> None:
+    if len(BATTLE_ENROLLMENTS) > _MAX_ARBITRATION_MEM:
+        for k in list(BATTLE_ENROLLMENTS.keys())[: len(BATTLE_ENROLLMENTS) - (_MAX_ARBITRATION_MEM // 2)]:
+            BATTLE_ENROLLMENTS.pop(k, None)
+    if len(REWARDED_USER_BATTLES) > _MAX_ARBITRATION_MEM:
+        REWARDED_USER_BATTLES.clear()
 
 
 def is_casa_check_request(request: web.Request, body: dict[str, Any]) -> bool:
@@ -68,6 +75,7 @@ async def handle_casa_enroll(request: web.Request) -> web.Response:
     logger.info(f"[CASA ENROLL] uid={uid} bkey={bkey} keys={list(body.keys())}")
 
     BATTLE_ENROLLMENTS.setdefault(bkey, set()).add(uid)
+    _trim_arbitration_sets()
     return web.json_response({"result": "ok", "status": "ok"})
 
 
@@ -150,8 +158,8 @@ async def handle_casa_event(request: web.Request, body: dict[str, Any] | None = 
             "ranked_rewards": [],
             "results": raw_results_payload if isinstance(raw_results_payload, (dict, list)) else {},
         }
-        SAVED_BATTLE_RESULTS[bkey] = result_doc
-        LAST_USER_BATTLE_RESULT[uid_str] = result_doc
+        db.save_battle_result(bkey, uid, result_doc, battle_id=result_doc["battle_id"])
+        _trim_arbitration_sets()
 
         # Notify client over XMPP (`twa_notifications`) using verified service JIDs (`0x10c2a443` & `0x10c2a4ca`)!
         xmpp = request.app.get("xmpp")
@@ -181,7 +189,7 @@ async def handle_battle_results(request: web.Request) -> web.Response:
     parts = [p for p in request.path.split("/") if p]
     bkey = body.get("battle_key") or (parts[-1].replace(".json", "") if parts else "")
 
-    doc = SAVED_BATTLE_RESULTS.get(str(bkey)) or LAST_USER_BATTLE_RESULT.get(uid_str)
+    doc = db.get_battle_result(str(bkey), user_id=int(uid_str) if uid_str.isdigit() else None)
     if not doc:
         squad = db.get_commander_squad_summary(int(uid_str))
         doc = {

@@ -55,6 +55,18 @@ DEFAULT_CONFIG = {
     "beacon_enabled": True,
     "beacon_marker": "twamp-server-beacon-v1",
     "lan_beacon_port": 55566,
+    "maintenance": {
+        "auto_cleanup_enabled": True,
+        "cleanup_interval_minutes": 60,
+        "log_max_mb": 10,
+        "log_backup_count": 3,
+        "battle_results_retention_days": 14,
+        "replays_retention_days": 30,
+        "replays_max_per_player": 50,
+        "sessions_retention_days": 30,
+        "sessions_max_per_player": 5,
+        "audit_log_retention_days": 90,
+    },
     "monetization": {
         "admin_panel_enabled": True,
         "admin_api_key": "CHANGE_ME_ADMIN_SECRET_KEY",
@@ -70,6 +82,7 @@ DEFAULT_CONFIG = {
 def load_server_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
     cfg["monetization"] = dict(DEFAULT_CONFIG["monetization"])
+    cfg["maintenance"] = dict(DEFAULT_CONFIG["maintenance"])
     cfg_path = SERVER_CONFIG_PATH
     if not os.path.exists(cfg_path):
         example_path = os.path.join(SERVER_DIR, "server_config.example.json")
@@ -85,11 +98,16 @@ def load_server_config() -> dict:
             with open(cfg_path, "r", encoding="utf-8") as f:
                 user_cfg = json.load(f)
             mon_user = user_cfg.get("monetization")
+            maint_user = user_cfg.get("maintenance")
             cfg.update(user_cfg)
             if isinstance(mon_user, dict):
                 merged_mon = dict(DEFAULT_CONFIG["monetization"])
                 merged_mon.update(mon_user)
                 cfg["monetization"] = merged_mon
+            if isinstance(maint_user, dict):
+                merged_maint = dict(DEFAULT_CONFIG["maintenance"])
+                merged_maint.update(maint_user)
+                cfg["maintenance"] = merged_maint
         except Exception:
             pass
 

@@ -847,8 +847,93 @@ async def main():
             async with http.post(f"{base}/api/admin2/security/unban", headers={"X-Admin-Key": adm_k}, json={"ip": sim_ip}) as r:
                 assert r.status == 200 and (await r.json())["removed"] is True
 
-            print("[OK 11/11] Progressive IP Anti-Bruteforce (5m -> 15m -> 1h -> 24h, 429 Enforcement & Login Reset)")
-            print("\nALL 11 STANDALONE SERVER SELF-CHECKS PASSED!")
+            print("[OK 11/12] Progressive IP Anti-Bruteforce (5m -> 15m -> 1h -> 24h, 429 Enforcement & Login Reset)")
+
+            # ------------------------------------------------------------------
+            # 12. Disk-Backed SQLite battle_results + Admin v2 Maintenance & Retention Cleanup
+            # ------------------------------------------------------------------
+            from server.db.database import db as live_db
+
+            # 12a. Post battle result via CASA /event -> stored in SQLite (0 bytes in RAM) and retrievable via /battle_results/*
+            async with http.post(
+                f"{base}/event",
+                json={
+                    "headers": {"user_id": "10001", "key": tok1},
+                    "battle_key": "bk_disk_test_1",
+                    "events": [{"type": "results", "data": {"won": True, "duration": 420}}],
+                },
+            ) as r:
+                assert r.status == 200
+            async with http.get(
+                f"{base}/battle_results/bk_disk_test_1",
+                headers={"X-Auth-Token": tok1},
+            ) as r:
+                br_doc = await r.json()
+                assert r.status == 200 and br_doc["battle_key"] == "bk_disk_test_1" and br_doc["duration"] == 420
+
+            # Seed an old battle_result (40d ago), an old normal replay (45d ago), an old favourite replay (45d ago),
+            # and 8 sessions for user 10001 to verify exact retention & favourite preservation!
+            old_ts = int(time.time()) - 45 * 86400
+            live_db.save_battle_result("bk_expired_old", 10001, {"battle_key": "bk_expired_old"}, created_at=old_ts)
+            with live_db._connect() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO replays (battle_id, user_id, map_name, mode, commander_key, won, duration_s, is_favourite, header_json, created_at) "
+                    "VALUES ('rep_old_del', 10001, 'alps', 'pve', 'rom_germanicus', 1, 100, 0, '{}', ?)",
+                    (old_ts,),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO replays (battle_id, user_id, map_name, mode, commander_key, won, duration_s, is_favourite, header_json, created_at) "
+                    "VALUES ('rep_old_fav', 10001, 'alps', 'pve', 'rom_germanicus', 1, 100, 1, '{}', ?)",
+                    (old_ts,),
+                )
+                for si in range(8):
+                    conn.execute(
+                        "INSERT OR REPLACE INTO sessions (token, user_id, refresh_token, created_at, expires_at) VALUES (?, 10001, ?, ?, ?)",
+                        (f"tok_stale_{si}", f"ref_stale_{si}", old_ts + si, old_ts + 86400),
+                    )
+
+            # 12b. Admin v2 GET/POST /api/admin2/maintenance + POST /api/admin2/maintenance/run (with VACUUM)
+            async with http.get(f"{base}/api/admin2/maintenance", headers={"X-Admin-Key": adm_k}) as r:
+                m_get = await r.json()
+                assert r.status == 200 and m_get["storage"]["counts"]["battle_results"] >= 2
+            async with http.post(
+                f"{base}/api/admin2/maintenance",
+                headers={"X-Admin-Key": adm_k},
+                json={
+                    "auto_cleanup_enabled": True,
+                    "cleanup_interval_minutes": 30,
+                    "log_max_mb": 12,
+                    "log_backup_count": 4,
+                    "battle_results_retention_days": 14,
+                    "replays_retention_days": 30,
+                    "replays_max_per_player": 50,
+                    "sessions_retention_days": 30,
+                    "sessions_max_per_player": 5,
+                    "audit_log_retention_days": 90,
+                },
+            ) as r:
+                m_sav = await r.json()
+                assert r.status == 200 and m_sav["maintenance"]["log_max_mb"] == 12 and m_sav["maintenance"]["cleanup_interval_minutes"] == 30
+            async with http.post(
+                f"{base}/api/admin2/maintenance/run",
+                headers={"X-Admin-Key": adm_k},
+                json={"vacuum": True},
+            ) as r:
+                m_run = await r.json()
+                rep = m_run["report"]
+                assert r.status == 200 and rep["vacuumed"] is True
+                assert rep["deleted"]["battle_results"] >= 1
+                assert rep["deleted"]["replays"] >= 1
+                assert rep["deleted"]["sessions"] >= 8
+            # Verify fresh battle result and favourite replay survived, expired ones removed!
+            assert live_db.get_battle_result("bk_disk_test_1", 10001)["battle_key"] == "bk_disk_test_1"
+            assert live_db.get_battle_result("bk_expired_old") is None
+            with live_db._connect() as conn:
+                rids = {row[0] for row in conn.execute("SELECT battle_id FROM replays WHERE user_id = 10001").fetchall()}
+                assert "rep_old_fav" in rids and "rep_old_del" not in rids
+
+            print("[OK 12/12] Disk-Backed SQLite battle_results, Log Rotation & Admin v2 Maintenance Cleanup (VACUUM)")
+            print("\nALL 12 STANDALONE SERVER SELF-CHECKS PASSED!")
     finally:
         await app["matchmaker"].stop()
         await voice.stop()

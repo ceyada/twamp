@@ -226,6 +226,20 @@ class ArenaDatabase:
                     pinned INTEGER NOT NULL DEFAULT 0,
                     created_at INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS battle_results (
+                    battle_key TEXT NOT NULL,
+                    user_id INTEGER NOT NULL DEFAULT 0,
+                    battle_id TEXT NOT NULL DEFAULT '',
+                    payload_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY (battle_key, user_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_battle_results_user
+                    ON battle_results(user_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_battle_results_created
+                    ON battle_results(created_at DESC);
                 """
             )
             # Safe schema migrations for existing DBs
@@ -3308,6 +3322,7 @@ class ArenaDatabase:
                 "profiles",
                 "player_stats",
                 "daily_missions",
+                "battle_results",
                 "replays",
                 "promo_redemptions",
             ):
@@ -3986,6 +4001,241 @@ class ArenaDatabase:
                 "paid_donations_count": don_count,
                 "revenue_by_currency": revenue_by_currency,
             }
+
+    # ------------------------------------------------------------------
+    # Disk-Backed Battle Results (`battle_results` table, 0 bytes in RAM!)
+    # ------------------------------------------------------------------
+    def save_battle_result(
+        self,
+        battle_key: str,
+        user_id: int,
+        doc: dict[str, Any],
+        battle_id: str = "",
+        created_at: int | None = None,
+    ) -> None:
+        ts = int(time.time()) if created_at is None else int(created_at)
+        bkey = str(battle_key or "").strip() or f"battle_{ts}"
+        bid = str(battle_id or doc.get("battle_id") or "")
+        payload = json.dumps(doc, separators=(",", ":"), ensure_ascii=False)
+        with _DB_LOCK, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO battle_results (battle_key, user_id, battle_id, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(battle_key, user_id) DO UPDATE SET
+                    battle_id = excluded.battle_id,
+                    payload_json = excluded.payload_json,
+                    created_at = excluded.created_at
+                """,
+                (bkey, int(user_id), bid, payload, ts),
+            )
+
+    def get_battle_result(self, battle_key_or_id: str, user_id: int | None = None) -> dict[str, Any] | None:
+        key = str(battle_key_or_id or "").strip()
+        with _DB_LOCK, self._connect() as conn:
+            row = None
+            if key and user_id is not None:
+                row = conn.execute(
+                    "SELECT payload_json FROM battle_results WHERE (battle_key = ? OR battle_id = ?) AND user_id = ? ORDER BY created_at DESC LIMIT 1",
+                    (key, key, int(user_id)),
+                ).fetchone()
+            if not row and key:
+                row = conn.execute(
+                    "SELECT payload_json FROM battle_results WHERE battle_key = ? OR battle_id = ? ORDER BY created_at DESC LIMIT 1",
+                    (key, key),
+                ).fetchone()
+            if not row and user_id is not None:
+                row = conn.execute(
+                    "SELECT payload_json FROM battle_results WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
+                    (int(user_id),),
+                ).fetchone()
+            if not row:
+                return None
+            try:
+                return json.loads(row["payload_json"])
+            except Exception:
+                return None
+
+    # ------------------------------------------------------------------
+    # Storage Telemetry & Automated Retention Maintenance Cleanup
+    # ------------------------------------------------------------------
+    def get_storage_stats(self, log_path: str | None = None) -> dict[str, Any]:
+        counts: dict[str, int] = {}
+        with _DB_LOCK, self._connect() as conn:
+            existing_tables = {
+                r[0]
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            for tbl in ("accounts", "sessions", "battle_results", "replays", "admin_audit_log", "donations", "ip_bruteforce"):
+                if tbl in existing_tables:
+                    counts[tbl] = int(conn.execute(f"SELECT COUNT(*) FROM [{tbl}]").fetchone()[0])
+                else:
+                    counts[tbl] = 0
+
+        db_bytes = os.path.getsize(self.db_path) if os.path.exists(self.db_path) else 0
+        s3_dir = os.path.join(os.path.dirname(self.db_path), "s3_storage")
+        s3_bytes = 0
+        s3_files = 0
+        if os.path.isdir(s3_dir):
+            for root, _dirs, files in os.walk(s3_dir):
+                for fn in files:
+                    try:
+                        s3_bytes += os.path.getsize(os.path.join(root, fn))
+                        s3_files += 1
+                    except OSError:
+                        pass
+
+        log_bytes = 0
+        log_files = 0
+        if log_path:
+            ldir = os.path.dirname(log_path)
+            lbase = os.path.basename(log_path)
+            if os.path.isdir(ldir):
+                for fn in os.listdir(ldir):
+                    if fn == lbase or fn.startswith(lbase + "."):
+                        try:
+                            log_bytes += os.path.getsize(os.path.join(ldir, fn))
+                            log_files += 1
+                        except OSError:
+                            pass
+
+        return {
+            "db_bytes": db_bytes,
+            "db_kb": round(db_bytes / 1024.0, 1),
+            "s3_bytes": s3_bytes,
+            "s3_kb": round(s3_bytes / 1024.0, 1),
+            "s3_files": s3_files,
+            "log_bytes": log_bytes,
+            "log_kb": round(log_bytes / 1024.0, 1),
+            "log_files": log_files,
+            "counts": counts,
+            "last_cleanup": getattr(self, "last_maintenance_report", None),
+        }
+
+    def run_maintenance_cleanup(
+        self,
+        maint_cfg: dict[str, Any] | None = None,
+        *,
+        vacuum: bool = False,
+        now_ts: int | None = None,
+    ) -> dict[str, Any]:
+        cfg = maint_cfg if isinstance(maint_cfg, dict) else (load_server_config().get("maintenance") or {})
+        now = int(time.time()) if now_ts is None else int(now_ts)
+
+        br_days = max(0, int(cfg.get("battle_results_retention_days", 14) or 0))
+        rep_days = max(0, int(cfg.get("replays_retention_days", 30) or 0))
+        rep_max = max(0, int(cfg.get("replays_max_per_player", 50) or 0))
+        ses_days = max(0, int(cfg.get("sessions_retention_days", 30) or 0))
+        ses_max = max(0, int(cfg.get("sessions_max_per_player", 5) or 0))
+        aud_days = max(0, int(cfg.get("audit_log_retention_days", 90) or 0))
+
+        deleted = {
+            "battle_results": 0,
+            "replays": 0,
+            "sessions": 0,
+            "admin_audit_log": 0,
+            "ip_bruteforce": 0,
+        }
+
+        with _DB_LOCK, self._connect() as conn:
+            existing_tables = {
+                r[0]
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+
+            # 1. Battle results older than N days
+            if br_days > 0 and "battle_results" in existing_tables:
+                cutoff = now - br_days * 86400
+                cur = conn.execute("DELETE FROM battle_results WHERE created_at > 0 AND created_at < ?", (cutoff,))
+                deleted["battle_results"] += int(cur.rowcount or 0)
+
+            # 2. Replays older than N days (never delete player-pinned favourites!)
+            if rep_days > 0 and "replays" in existing_tables:
+                cutoff = now - rep_days * 86400
+                cur = conn.execute(
+                    "DELETE FROM replays WHERE is_favourite = 0 AND created_at > 0 AND created_at < ?",
+                    (cutoff,),
+                )
+                deleted["replays"] += int(cur.rowcount or 0)
+
+            # 2b. Cap non-favourite replays per player
+            if rep_max > 0 and "replays" in existing_tables:
+                uids = [r[0] for r in conn.execute("SELECT DISTINCT user_id FROM replays WHERE is_favourite = 0").fetchall()]
+                for uid in uids:
+                    cur = conn.execute(
+                        """
+                        DELETE FROM replays
+                        WHERE user_id = ? AND is_favourite = 0 AND battle_id NOT IN (
+                            SELECT battle_id FROM replays
+                            WHERE user_id = ? AND is_favourite = 0
+                            ORDER BY created_at DESC LIMIT ?
+                        )
+                        """,
+                        (uid, uid, rep_max),
+                    )
+                    deleted["replays"] += int(cur.rowcount or 0)
+
+            # 3. Stale or expired sessions
+            if ses_days > 0 and "sessions" in existing_tables:
+                cutoff = now - ses_days * 86400
+                cur = conn.execute(
+                    "DELETE FROM sessions WHERE (created_at > 0 AND created_at < ?) OR (expires_at > 0 AND expires_at < ?)",
+                    (cutoff, now),
+                )
+                deleted["sessions"] += int(cur.rowcount or 0)
+
+            # 3b. Keep at most N freshest sessions per player
+            if ses_max > 0 and "sessions" in existing_tables:
+                uids = [r[0] for r in conn.execute("SELECT DISTINCT user_id FROM sessions").fetchall()]
+                for uid in uids:
+                    cur = conn.execute(
+                        """
+                        DELETE FROM sessions
+                        WHERE user_id = ? AND token NOT IN (
+                            SELECT token FROM sessions
+                            WHERE user_id = ?
+                            ORDER BY created_at DESC, rowid DESC LIMIT ?
+                        )
+                        """,
+                        (uid, uid, ses_max),
+                    )
+                    deleted["sessions"] += int(cur.rowcount or 0)
+
+            # 4. Old admin audit entries
+            if aud_days > 0 and "admin_audit_log" in existing_tables:
+                cutoff = now - aud_days * 86400
+                cur = conn.execute("DELETE FROM admin_audit_log WHERE created_at > 0 AND created_at < ?", (cutoff,))
+                deleted["admin_audit_log"] += int(cur.rowcount or 0)
+
+            # 5. Expired IP anti-bruteforce records (expired for > 24h)
+            if "ip_bruteforce" in existing_tables:
+                cur = conn.execute(
+                    "DELETE FROM ip_bruteforce WHERE blocked_until <= ? AND updated_at < ?",
+                    (float(now), float(now - 86400)),
+                )
+                deleted["ip_bruteforce"] += int(cur.rowcount or 0)
+
+        vacuumed = False
+        if vacuum:
+            try:
+                with _DB_LOCK:
+                    vconn = sqlite3.connect(self.db_path, timeout=30.0, isolation_level=None)
+                    try:
+                        vconn.execute("VACUUM")
+                        vacuumed = True
+                    finally:
+                        vconn.close()
+            except Exception:
+                vacuumed = False
+
+        report = {
+            "ran_at": now,
+            "deleted": deleted,
+            "total_deleted": sum(deleted.values()),
+            "vacuumed": vacuumed,
+        }
+        self.last_maintenance_report = report
+        return report
 
 
 db = ArenaDatabase()

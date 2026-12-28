@@ -526,6 +526,10 @@ async def handle_admin2_economy_save(request: web.Request) -> web.Response:
                 cur_m = dict(cur.get("monetization") or {})
                 cur_m.update(v)
                 cur["monetization"] = cur_m
+            elif k == "maintenance" and isinstance(v, dict):
+                cur_mt = dict(cur.get("maintenance") or {})
+                cur_mt.update(v)
+                cur["maintenance"] = cur_mt
             else:
                 cur[k] = v
         with open(SERVER_CONFIG_PATH, "w", encoding="utf-8") as f:
@@ -945,6 +949,75 @@ async def handle_admin2_security_unban(request: web.Request) -> web.Response:
     removed = ip_guard.unban_ip(ip)
     db_mod.db.log_admin_action("security_unban_ip", ip, {"removed": removed}, _client_ip(request))
     return web.json_response({"status": "ok", "ip": ip, "removed": removed})
+
+
+def _current_log_path() -> str:
+    log_dir = os.environ.get("TWA_LOG_DIR") or SERVER_DIR
+    return os.path.join(log_dir, "server.log")
+
+
+async def handle_admin2_maintenance_get(request: web.Request) -> web.Response:
+    err = _check_admin_auth(request)
+    if err:
+        return err
+    cfg = load_server_config()
+    maint = cfg.get("maintenance") or {}
+    storage = db_mod.db.get_storage_stats(log_path=_current_log_path())
+    return web.json_response({"status": "ok", "maintenance": maint, "storage": storage})
+
+
+async def handle_admin2_maintenance_save(request: web.Request) -> web.Response:
+    err = _check_admin_auth(request)
+    if err:
+        return err
+    body = await read_json_body(request)
+    cur = load_server_config()
+    maint = dict(cur.get("maintenance") or {})
+
+    def _clamp_int(key: str, lo: int, hi: int, default: int) -> int:
+        if key not in body or body.get(key) in (None, ""):
+            return int(maint.get(key, default))
+        return max(lo, min(hi, int(body[key])))
+
+    if "auto_cleanup_enabled" in body:
+        maint["auto_cleanup_enabled"] = bool(body["auto_cleanup_enabled"])
+    maint["cleanup_interval_minutes"] = _clamp_int("cleanup_interval_minutes", 5, 1440, 60)
+    maint["log_max_mb"] = _clamp_int("log_max_mb", 1, 500, 10)
+    maint["log_backup_count"] = _clamp_int("log_backup_count", 0, 20, 3)
+    maint["battle_results_retention_days"] = _clamp_int("battle_results_retention_days", 0, 3650, 14)
+    maint["replays_retention_days"] = _clamp_int("replays_retention_days", 0, 3650, 30)
+    maint["replays_max_per_player"] = _clamp_int("replays_max_per_player", 0, 5000, 50)
+    maint["sessions_retention_days"] = _clamp_int("sessions_retention_days", 0, 3650, 30)
+    maint["sessions_max_per_player"] = _clamp_int("sessions_max_per_player", 0, 200, 5)
+    maint["audit_log_retention_days"] = _clamp_int("audit_log_retention_days", 0, 3650, 90)
+
+    cur["maintenance"] = maint
+    with open(SERVER_CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(cur, f, indent=2, ensure_ascii=False)
+
+    try:
+        from server.run_server import apply_log_rotation_settings
+        apply_log_rotation_settings(maint)
+    except Exception:
+        pass
+
+    db_mod.db.log_admin_action("save_maintenance", "server_config.json", maint, _client_ip(request))
+    storage = db_mod.db.get_storage_stats(log_path=_current_log_path())
+    return web.json_response({"status": "ok", "maintenance": maint, "storage": storage})
+
+
+async def handle_admin2_maintenance_run(request: web.Request) -> web.Response:
+    err = _check_admin_auth(request)
+    if err:
+        return err
+    body = await read_json_body(request)
+    vacuum = bool(body.get("vacuum", False))
+    cfg = load_server_config()
+    maint = cfg.get("maintenance") or {}
+    report = await asyncio.to_thread(db_mod.db.run_maintenance_cleanup, maint, vacuum=vacuum)
+    db_mod.db.log_admin_action("run_maintenance_cleanup", "arena.db", report, _client_ip(request))
+    storage = db_mod.db.get_storage_stats(log_path=_current_log_path())
+    return web.json_response({"status": "ok", "report": report, "storage": storage})
 
 
 async def handle_admin2_backup_db(request: web.Request) -> web.Response:

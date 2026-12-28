@@ -12,6 +12,7 @@ Starts all 5 real-time multiplayer, voice & monetization services in one asyncio
 
 import asyncio
 import logging
+import logging.handlers
 import os
 import signal
 import sys
@@ -47,7 +48,22 @@ def _disable_windows_console_quickedit():
         pass
 
 
+_ROTATING_LOG_HANDLER: logging.handlers.RotatingFileHandler | None = None
+
+
+def apply_log_rotation_settings(maint_cfg: dict | None = None) -> None:
+    """Applies `log_max_mb` and `log_backup_count` live to the active RotatingFileHandler."""
+    if _ROTATING_LOG_HANDLER is None:
+        return
+    m = maint_cfg if isinstance(maint_cfg, dict) else (load_server_config().get("maintenance") or {})
+    max_mb = max(1, min(500, int(m.get("log_max_mb", 10) or 10)))
+    backups = max(0, min(20, int(m.get("log_backup_count", 3) if m.get("log_backup_count") is not None else 3)))
+    _ROTATING_LOG_HANDLER.maxBytes = max_mb * 1024 * 1024
+    _ROTATING_LOG_HANDLER.backupCount = backups
+
+
 def setup_logging():
+    global _ROTATING_LOG_HANDLER
     _disable_windows_console_quickedit()
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -58,12 +74,55 @@ def setup_logging():
     log_dir = os.environ.get("TWA_LOG_DIR") or SERVER_DIR
     os.makedirs(log_dir, exist_ok=True)
     log_path = os.path.join(log_dir, "server.log")
+    cfg = load_server_config()
+    m = cfg.get("maintenance") or {}
+    max_mb = max(1, min(500, int(m.get("log_max_mb", 10) or 10)))
+    backups = max(0, min(20, int(m.get("log_backup_count", 3) if m.get("log_backup_count") is not None else 3)))
     fmt = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+    _ROTATING_LOG_HANDLER = logging.handlers.RotatingFileHandler(
+        log_path,
+        mode="a",
+        maxBytes=max_mb * 1024 * 1024,
+        backupCount=backups,
+        encoding="utf-8",
+    )
     handlers = [
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler(log_path, mode="a", encoding="utf-8"),
+        _ROTATING_LOG_HANDLER,
     ]
     logging.basicConfig(level=logging.INFO, format=fmt, handlers=handlers)
+
+
+async def _maintenance_loop(stop_event: asyncio.Event):
+    """Periodic background retention cleanup for sessions, battle_results, replays, audit & ip_bruteforce."""
+    from server.db.database import db
+    mlog = logging.getLogger("twa.maintenance")
+    # Short initial delay so server startup stays instantaneous
+    try:
+        await asyncio.wait_for(stop_event.wait(), timeout=45.0)
+        return
+    except asyncio.TimeoutError:
+        pass
+
+    while not stop_event.is_set():
+        cfg = load_server_config()
+        m = cfg.get("maintenance") or {}
+        apply_log_rotation_settings(m)
+        if m.get("auto_cleanup_enabled", True):
+            try:
+                rep = await asyncio.to_thread(db.run_maintenance_cleanup, m, vacuum=False)
+                if rep.get("total_deleted", 0) > 0:
+                    mlog.info(
+                        f"[MAINTENANCE] Auto-cleanup removed {rep['total_deleted']} old records: {rep['deleted']}"
+                    )
+            except Exception as ex:
+                mlog.warning(f"[MAINTENANCE] Auto-cleanup error: {ex}")
+        interval_min = max(5, min(1440, int(m.get("cleanup_interval_minutes", 60) or 60)))
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval_min * 60.0)
+            return
+        except asyncio.TimeoutError:
+            pass
 
 
 async def run_dedicated_server():
@@ -153,12 +212,19 @@ async def run_dedicated_server():
             except (NotImplementedError, RuntimeError):
                 pass
 
+    maint_task = asyncio.create_task(_maintenance_loop(stop_event))
     try:
         await stop_event.wait()
     except asyncio.CancelledError:
         pass
     finally:
         log.info("Shutting down Dedicated Server cleanly...")
+        stop_event.set()
+        maint_task.cancel()
+        try:
+            await maint_task
+        except BaseException:
+            pass
         await beacon.stop()
         await app["matchmaker"].stop()
         await voice.stop()

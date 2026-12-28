@@ -79,6 +79,9 @@ from server.handlers.admin_v2_handler import (
     handle_admin2_economy_rebuild,
     handle_admin2_economy_save,
     handle_admin2_logs,
+    handle_admin2_maintenance_get,
+    handle_admin2_maintenance_run,
+    handle_admin2_maintenance_save,
     handle_admin2_security_bans,
     handle_admin2_security_unban,
     handle_admin2_maps_get,
@@ -449,6 +452,9 @@ def create_app(xmpp_server=None, relay_server=None, voice_server=None, beacon_se
     r.add_get("/api/admin2/audit", handle_admin2_audit)
     r.add_get("/api/admin2/security/bans", handle_admin2_security_bans)
     r.add_post("/api/admin2/security/unban", handle_admin2_security_unban)
+    r.add_get("/api/admin2/maintenance", handle_admin2_maintenance_get)
+    r.add_post("/api/admin2/maintenance", handle_admin2_maintenance_save)
+    r.add_post("/api/admin2/maintenance/run", handle_admin2_maintenance_run)
     r.add_get("/api/admin2/backup/db", handle_admin2_backup_db)
     r.add_route("*", "/api/status", handle_twa_mod_status)
     r.add_route("*", "/v2/rpc/queue_modes", handle_queue_modes_rpc)

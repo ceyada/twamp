@@ -426,6 +426,31 @@
     'Отключён администратором': 'Disconnected by administrator',
     'Путь внутри .pack (напр. script\\my_mod.lua)': 'Path inside .pack (e.g. script\\my_mod.lua)',
     'Новый набор': 'New Bundle',
+    'Хранение данных, ротация логов и автоочистка': 'Data Retention, Log Rotation & Auto-Cleanup',
+    'Результаты боёв хранятся на диске в SQLite (0 байт в RAM). Значение': 'Battle results are stored on disk in SQLite (0 bytes in RAM). Value',
+    'отключает лимит для выбранного параметра; избранные реплеи никогда не удаляются.': 'disables the limit for that setting; favourite replays are never deleted.',
+    'Автоочистка включена': 'Auto-cleanup enabled',
+    'Интервал очистки (мин)': 'Cleanup interval (min)',
+    'Макс. размер server.log (МБ)': 'Max server.log size (MB)',
+    'Архивов лога (шт.)': 'Log archive backups (count)',
+    'Результаты боёв (дней, 0=всегда)': 'Battle results (days, 0=forever)',
+    'История реплеев (дней, 0=всегда)': 'Replay history (days, 0=forever)',
+    'Макс. реплеев на игрока (0=∞)': 'Max replays per player (0=∞)',
+    'Сессии входа (дней, 0=всегда)': 'Login sessions (days, 0=forever)',
+    'Макс. сессий на игрока (0=∞)': 'Max sessions per player (0=∞)',
+    'Журнал аудита (дней, 0=всегда)': 'Admin audit log (days, 0=forever)',
+    'Сохранить настройки очистки': 'Save Retention Settings',
+    'Очистить сейчас': 'Clean Up Now',
+    'Очистить + сжать БД (VACUUM)': 'Clean Up + Compact DB (VACUUM)',
+    'База данных (arena.db)': 'Database (arena.db)',
+    'Логи сервера (server.log)': 'Server logs (server.log)',
+    'Хранилище профилей (s3_storage)': 'Profile storage (s3_storage)',
+    'Результаты боёв (SQLite)': 'Battle results (SQLite)',
+    'История реплеев (SQLite)': 'Replay history (SQLite)',
+    'Сессии входа (SQLite)': 'Login sessions (SQLite)',
+    'Записи аудита / IP-баны': 'Audit entries / IP bans',
+    'Автоочистка ещё не запускалась в этой сессии.': 'Auto-cleanup has not run yet in this session.',
+    'Настройки хранения и автоочистки сохранены!': 'Retention & auto-cleanup settings saved!',
   };
 
   const REGEX_RULES = [
@@ -482,6 +507,9 @@
     [/^(.+) • Файлов: (\d+) • Размер: (.+)$/, '$1 • Files: $2 • Size: $3'],
     [/^Вкл \((\d+) DHT узлов • LAN: ВКЛ\)$/, 'On ($1 DHT nodes • LAN: ON)'],
     [/^Вкл \((\d+) DHT узлов • LAN: выкл\)$/, 'On ($1 DHT nodes • LAN: off)'],
+    [/^Очистка завершена! Удалено записей: (\d+)$/, 'Cleanup finished! Records removed: $1'],
+    [/^([\d.]+) КБ \((\d+) файл\.\)$/, '$1 KB ($2 file(s))'],
+    [/^Последняя очистка: (.+) • удалено записей: (\d+) \(сессии: (\d+), реплеи: (\d+), бои: (\d+), аудит: (\d+), IP: (\d+)\)( • VACUUM выполнен)?$/, 'Last cleanup: $1 • removed: $2 (sessions: $3, replays: $4, battles: $5, audit: $6, IP: $7)$8'],
   ];
 
   const origText = new WeakMap();

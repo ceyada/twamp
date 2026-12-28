@@ -135,7 +135,9 @@
       await window.loadLogs();
       await loadAudit();
     } else if (tab === 'system') {
-      renderSystemTab(await api('/api/admin2/dashboard'));
+      const [dash, mnt] = await Promise.all([api('/api/admin2/dashboard'), api('/api/admin2/maintenance')]);
+      renderSystemTab(dash);
+      renderMaintenanceCard(mnt);
     }
   }
 
@@ -1268,6 +1270,75 @@
     ];
     $('sysInfoBox').innerHTML = rows.map(([k, v]) => `<div class="kv"><span class="muted">${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
   }
+
+  function renderMaintenanceCard(d) {
+    const m = (d && d.maintenance) || {};
+    const st = (d && d.storage) || {};
+    const cnt = st.counts || {};
+    $('mntEnabled').checked = m.auto_cleanup_enabled !== false;
+    $('mntInterval').value = m.cleanup_interval_minutes ?? 60;
+    $('mntLogMb').value = m.log_max_mb ?? 10;
+    $('mntLogBackups').value = m.log_backup_count ?? 3;
+    $('mntBrDays').value = m.battle_results_retention_days ?? 14;
+    $('mntRepDays').value = m.replays_retention_days ?? 30;
+    $('mntRepMax').value = m.replays_max_per_player ?? 50;
+    $('mntSesDays').value = m.sessions_retention_days ?? 30;
+    $('mntSesMax').value = m.sessions_max_per_player ?? 5;
+    $('mntAudDays').value = m.audit_log_retention_days ?? 90;
+
+    const sRows = [
+      ['База данных (arena.db)', `${st.db_kb ?? 0} КБ`],
+      ['Логи сервера (server.log)', `${st.log_kb ?? 0} КБ (${st.log_files ?? 0} файл.)`],
+      ['Хранилище профилей (s3_storage)', `${st.s3_kb ?? 0} КБ (${st.s3_files ?? 0} файл.)`],
+      ['Результаты боёв (SQLite)', fmtN(cnt.battle_results || 0)],
+      ['История реплеев (SQLite)', fmtN(cnt.replays || 0)],
+      ['Сессии входа (SQLite)', fmtN(cnt.sessions || 0)],
+      ['Записи аудита / IP-баны', `${fmtN(cnt.admin_audit_log || 0)} / ${fmtN(cnt.ip_bruteforce || 0)}`],
+    ];
+    $('mntStatsBox').innerHTML = sRows
+      .map(([k, v]) => `<div class="kv"><span class="muted">${esc(k)}</span><b>${esc(v)}</b></div>`)
+      .join('');
+
+    const lr = st.last_cleanup;
+    if (lr && lr.ran_at) {
+      const dl = lr.deleted || {};
+      $('mntLastRunBox').textContent =
+        `Последняя очистка: ${fmtTime(lr.ran_at)} • удалено записей: ${lr.total_deleted || 0} ` +
+        `(сессии: ${dl.sessions || 0}, реплеи: ${dl.replays || 0}, бои: ${dl.battle_results || 0}, аудит: ${dl.admin_audit_log || 0}, IP: ${dl.ip_bruteforce || 0})` +
+        (lr.vacuumed ? ' • VACUUM выполнен' : '');
+    } else {
+      $('mntLastRunBox').textContent = 'Автоочистка ещё не запускалась в этой сессии.';
+    }
+  }
+
+  window.saveMaintenanceSettings = async function () {
+    const body = {
+      auto_cleanup_enabled: $('mntEnabled').checked,
+      cleanup_interval_minutes: Number($('mntInterval').value || 60),
+      log_max_mb: Number($('mntLogMb').value || 10),
+      log_backup_count: Number($('mntLogBackups').value || 0),
+      battle_results_retention_days: Number($('mntBrDays').value || 0),
+      replays_retention_days: Number($('mntRepDays').value || 0),
+      replays_max_per_player: Number($('mntRepMax').value || 0),
+      sessions_retention_days: Number($('mntSesDays').value || 0),
+      sessions_max_per_player: Number($('mntSesMax').value || 0),
+      audit_log_retention_days: Number($('mntAudDays').value || 0),
+    };
+    try {
+      const r = await api('/api/admin2/maintenance', { method: 'POST', body });
+      renderMaintenanceCard(r);
+      toast('Настройки хранения и автоочистки сохранены!');
+    } catch (e) { toast(e.message, 'err'); }
+  };
+
+  window.runMaintenanceNow = async function (vacuum) {
+    try {
+      const r = await api('/api/admin2/maintenance/run', { method: 'POST', body: { vacuum: !!vacuum } });
+      renderMaintenanceCard({ maintenance: (await api('/api/admin2/maintenance')).maintenance, storage: r.storage });
+      const n = (r.report && r.report.total_deleted) || 0;
+      toast(`Очистка завершена! Удалено записей: ${n}`);
+    } catch (e) { toast(e.message, 'err'); }
+  };
 
   window.downloadDbBackup = async function () {
     try {
