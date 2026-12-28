@@ -1,4 +1,78 @@
-# Changelog
+# Что нового / Changelog
+
+## v1.4.0 — Хранение результатов боёв на диске, ротация логов и автоочистка (`/admin2`)
+
+### Что нового (RU)
+- **Результаты боёв перенесены из RAM на диск (`battle_results` в SQLite `arena.db`):**
+  - `0 байт` в оперативной памяти (устранены словари `SAVED_BATTLE_RESULTS` / `LAST_USER_BATTLE_RESULT` в `casa_handler.py`).
+  - Итоги боёв сохраняются после перезапуска сервера и автоматически удаляются при удалении аккаунта.
+- **Ротация `server.log` (`RotatingFileHandler`):**
+  - Лог больше не может бесконечно забить диск (по умолчанию `10 МБ × 3` архива, лимиты применяются **на лету** без перезапуска).
+- **Фоновая автоочистка старых данных (`maintenance` в `server_config.json`):**
+  - По расписанию чистит просроченные `battle_results` (14 дн.), `replays` (30 дн. / макс. 50 на игрока, **избранные реплеи никогда не удаляются**), старые `sessions` (30 дн. / макс. 5 на игрока), `admin_audit_log` (90 дн.) и истёкшие записи `ip_bruteforce`.
+- **Новые настройки в Про-Админке (`/admin2` → «Система и Бэкапы», RU + EN):**
+  - Живая статистика диска (`arena.db`, `server.log`, `s3_storage`) и счётчики всех таблиц.
+  - Настройка всех сроков/лимитов хранения и ротации лога прямо в браузере + кнопки **«Очистить сейчас»** и **«Очистить + сжать БД (VACUUM)»**.
+- **Автотесты:** расширены до **12/12 PASS**.
+
+### What's New (EN)
+- Moved post-battle results from RAM into disk-backed SQLite table `battle_results` (0 B RAM, survives restarts).
+- Replaced `FileHandler` with live-configurable `RotatingFileHandler` (`log_max_mb` × `log_backup_count`).
+- Added scheduled retention cleanup for `battle_results`, `replays` (preserving favourites), `sessions`, `admin_audit_log`, and expired `ip_bruteforce` records, plus full management UI & manual `VACUUM` trigger in `/admin2 -> System & Backups` (RU/EN). Expanded self-checks to **12/12**.
+
+---
+
+## v1.3.1 — Бесшовный реконнект посреди боя (`CAReconn01`) и фикс переполнения в `/admin2`
+
+### Что нового (RU)
+- **Полноценное переподключение `CAReconn01` в бою (`server/relay_server.py`):**
+  - Комната боя больше не закрывается мгновенно при обрыве TCP — сервер держит **35-секундное grace-окно** и продолжает буферизовать тики в скользящий **1 МБ TX-буфер досылки**.
+  - При `is_reconnect=1` сервер находит сессию по `(session_id, session_secret)`, отвечает точным `server_rx` (проходит проверку `0x10c4d42b` в `game.dll`), не дублирует `SERVER_MESSAGE_VERSION (0x0D)` и мгновенно досылает все пропущенные байты тиков от `client_rx_bytes`.
+  - Добавлена защита от **half-open** сокетов (через счётчик `generation`).
+- **Фикс `/admin2`:** ограничение вводимых чисел валюты/опыта в `/api/admin2/players/{uid}/update`, устранившее `OverflowError` для 64-битного SQLite INTEGER.
+
+### What's New (EN)
+- Implemented full `CAReconn01` mid-battle TCP reconnect (`35s` grace period, 1 MiB TX replay buffer, exact `server_rx_bytes`, no duplicate `0x0D`, and half-open socket handoff).
+- Clamped Admin v2 currency/XP inputs to prevent SQLite 64-bit `OverflowError`.
+
+---
+
+## v1.3.0 — Полная 100% открытая русификация игры (`twa_loc_ru.pack`)
+
+### Что нового (RU)
+- **Полный перевод клиента игры:** с `2 621` ключа (7.8%) до **`22 772` переведённых ключей across 90 таблиц `.loc`** (`4.96 МБ`, **~100%** всего реального текста игры: все 380 отрядов и описания, все 1 251 строк умений полководцев и 3 482 строк умений отрядов, 1 833 предмета снаряжения, 1 080 расходников, 3 286 элементов UI, 582 настройки, 1 253 задания, 494 достижения, 146 описаний карт, 170 подсказок загрузки, 1 083 боевые реплики и др.).
+- **Нулевые ошибки разметки (`qa_skipped = 0`):** все теги `[[col:...]]`, `[[img:...]]`, плейсхолдеры `%d`/`%s`/`%n`/`%.1f` и разделители `||` проверены автоматически; в `build_ru_loc_pack.py` защищён регистр спецификаторов на заглавных кнопках.
+- Компактный опенсорс-формат словаря `by_hash` в `tools/ru_dictionary.json` (без хранения оригинальных английских текстов CA).
+
+### What's New (EN)
+- Expanded open-source Russian localization pack (`twa_loc_ru.pack`) from 2,621 to **22,772 translated keys across 90 `.loc` tables** (~100% of all real game text, 0 tag/placeholder QA errors) using compact hash-indexed `ru_dictionary.json`.
+
+---
+
+## v1.2.0 — Снижение RAM сервера на 82%, `TCP_NODELAY`, антибрутфорс по IP и «История серверов»
+
+### Что нового (RU)
+- **Оптимизация RAM сервера (`286 МБ` → `~36–52 МБ` на Linux VPS!):**
+  - 78 183 записей `po_actions` вынесены из Python-словаря в SQLite-индекс (`.catalog_index.sqlite` + LRU-кэш).
+  - Раздача тяжёлых JSON (`catalogue.json`, `validation.json` и runtime-оверлея) переведена на `web.FileResponse` с диска + `malloc_trim(0)` на Linux.
+- **Улучшенный боевой релей (`TCP 55564`):** включён `TCP_NODELAY` + `SO_KEEPALIVE`, ровный drift-free цикл тиков и параллельная рассылка `asyncio.gather`.
+- **Ступенчатый антибрутфорс паролей по IP (`server/security.py`):**
+  - Блокировка по реальному IP сокета (не по логину): каждые 5 промахов → **5 мин → 15 мин → 1 ч → 24 ч** (`HTTP 429` + `Retry-After`), полный сброс при успешном входе + эндпоинты `/api/admin2/security/bans` и `/unban`.
+- **Вкладка `🕘 История` в `TWA_Launcher`:** автозапись всех посещённых серверов, проверка статуса Онлайн/Офлайн, добавление в Избранное, кнопка «Очистить историю» и понятный вывод таймера при `HTTP 429` (RU/EN).
+
+### What's New (EN)
+- Cut live Linux server RAM after player login by **82%** (`286 MB -> 52 MB`) via SQLite-indexed `po_actions`, on-disk `.runtime_cache/`, `web.FileResponse` streaming, and `malloc_trim(0)`.
+- Enabled `TCP_NODELAY` and drift-free parallel tick dispatch in `relay_server.py`.
+- Added progressive IP-based anti-bruteforce (`5m -> 15m -> 1h -> 24h`, reset on login, HTTP `429`) and **🕘 History** sub-tab with Clear History button in `TWA_Launcher`.
+
+---
+
+## v1.1.1 — Улучшенная сходимость глобального BitTorrent DHT-маяка
+
+### Что нового (RU / EN)
+- Увеличена глубина Kademlia-обхода на сервере (`beacon_service.py`) и в лаунчере (`beacon_client.py`) с 4 до **8 адаптивных раундов (`batch=12`)**, анонс в **16** ближайших узлов и добавлен bootstrap-узел `dht.libtorrent.org:25401` — подтверждено **3/3 (100%)** стабильное автообнаружение реального VPS через глобальный DHT за ~4.5 сек.
+
+---
 
 ## v1.1.0 — Decentralized P2P Server Beacon & Password-Protected Servers
 

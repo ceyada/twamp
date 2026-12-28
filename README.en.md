@@ -10,6 +10,18 @@ A fully open-source, cross-platform dedicated server platform and multiplayer la
 
 ---
 
+## What's New (Recent Releases)
+
+> Full release history: **[CHANGELOG.md](CHANGELOG.md)**
+
+- **`v1.4.0`** — Moved battle results from RAM to disk-backed SQLite (`battle_results`), added live-configurable `RotatingFileHandler` for `server.log`, scheduled retention auto-cleanup, and Storage & Maintenance controls (+ `VACUUM`) in `/admin2 -> System & Backups` (**12/12** self-checks).
+- **`v1.3.1`** — Seamless mid-battle `CAReconn01` TCP reconnect (`35s` grace window, 1 MiB TX replay buffer, exact `server_rx`, half-open socket handoff) + Admin v2 SQLite integer overflow clamp.
+- **`v1.3.0`** — **Complete 100% open-source Russian localization** (`twa_loc_ru.pack`: `22,772` translated keys across `90` `.loc` tables, `0` markup errors).
+- **`v1.2.0`** — **82% server RAM reduction** (`286 MB -> ~36–52 MB` live on Linux VPS), `TCP_NODELAY` battle relay, progressive IP anti-bruteforce (`5m -> 15m -> 1h -> 24h`), and **🕘 Server History** tab in Launcher.
+- **`v1.1.0 / v1.1.1`** — Zero-cost decentralized P2P server beacon (BitTorrent Mainline DHT + LAN UDP `55566`) and password-protected servers (`🔒` / `🔓`).
+
+---
+
 ## Repository Layout
 
 | Directory | Purpose |
@@ -42,7 +54,7 @@ A fully open-source, cross-platform dedicated server platform and multiplayer la
 
 ### Open Launcher & Installer (`TWA_Launcher`)
 - **Bilingual RU / EN Interface:** Choose Russian (default) or English during installation and switch anytime in the Launcher header.
-- **SA-MP-Style Server Browser & Auto-Refresh:** Sub-tabs for **★ Favorites | 🌐 Internet (Beacon) | 📡 Local Network (LAN)**, live Access column (`🔓 Open` / `🔒 Locked`) with masked password prompts, manual Refresh button, and configurable periodic auto-refresh (`Off / 10s–60s`, default `20s`).
+- **SA-MP-Style Server Browser & Auto-Refresh:** Sub-tabs for **★ Favorites | 🌐 Internet (Beacon) | 📡 Local Network (LAN) | 🕘 History** (with live Online/Offline status and Clear History), Access column (`🔓 Open` / `🔒 Locked`) with masked password prompts, manual Refresh button, and configurable periodic auto-refresh (`Off / 10s–60s`, default `20s`).
 - **In-Game Language Switcher (RU / EN):** Built-in open-source Russian UI localization mod (`twa_loc_ru.pack`, 2,621 keys) plus 1-click import for external community `local_ru.pack` files — toggle between Russian and original English cleanly without modifying `local_en.pack`.
 - **Zero NetEase Dependency & Unlocked Community Modding:** Replaces NetEase SDK with open-source C++ `online_platform_netease.Release.dll`, enables built-in voice chat & friends/chat, and unlocks unsigned community `.pack` mod loading in `game.dll` (with automatic `.orig.bak` vanilla backup).
 
