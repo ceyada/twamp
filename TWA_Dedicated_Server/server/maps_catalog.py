@@ -1,14 +1,14 @@
 """
-Unified Battlefields & Game Modes Catalog (`server/maps_catalog.py`)
+Unified Battlefields, Bitmask Encoding & Game Modes Catalog (`server/maps_catalog.py`)
 
 All 16 physically verified battlefields from `data/terrain_maps_0..16.pack` + `wad.pack/db/battles_tables`,
 each playable in BOTH:
   - `territory`    (`<base>_territory`) — Territory / Respawn & Capture Points
-  - `annihilation` (`<base>`)           — Classic / 1 Life & Base Capture (works with AI bots too via runtime guard!)
+  - `annihilation` (`<base>`)           — Classic / 1 Life & Base Capture (works with AI bots via runtime guard!)
 
-Includes 4 previously hidden/locked maps (`oasis`, `changban`, `vesuvius`, `mycale`) whose full
+Includes 4 unlocked hidden maps (`oasis`, `changban`, `vesuvius`, `mycale`) whose full
 24-file terrain packs, `bmd_data` escalation XMLs, respawn/capture zones, minimaps, and RU/EN
-localizations are physically present in the client!
+localizations are physically present in the client and live-verified in combat!
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from typing import Any
 
 from server.config import load_server_config
 
-# Ordered iconic-first so Rubicon & the 4 unlocked hidden maps are easy to find!
+# Canonical bit order (bit 0..15) — NEVER reorder existing entries so saved masks stay 100% stable!
 VERIFIED_BATTLEFIELDS: list[dict[str, Any]] = [
     {"key": "rubicon", "name_ru": "Рубикон", "name_en": "Rubicon", "hidden_unlock": False},
     {"key": "oasis", "name_ru": "Оазис", "name_en": "Oasis", "hidden_unlock": True},
@@ -38,7 +38,9 @@ VERIFIED_BATTLEFIELDS: list[dict[str, Any]] = [
 ]
 
 BATTLEFIELD_BY_KEY: dict[str, dict[str, Any]] = {m["key"]: m for m in VERIFIED_BATTLEFIELDS}
+BATTLEFIELD_BIT_INDEX: dict[str, int] = {m["key"]: idx for idx, m in enumerate(VERIFIED_BATTLEFIELDS)}
 ALL_BASE_KEYS: list[str] = [m["key"] for m in VERIFIED_BATTLEFIELDS]
+ALL_MAPS_MASK: int = (1 << len(VERIFIED_BATTLEFIELDS)) - 1
 ALL_TERRITORY_MAP_KEYS: list[str] = [f"{k}_territory" for k in ALL_BASE_KEYS]
 ALL_CLASSIC_MAP_KEYS: list[str] = list(ALL_BASE_KEYS)
 ALL_PLAYABLE_MAP_KEYS: list[str] = ALL_TERRITORY_MAP_KEYS + ALL_CLASSIC_MAP_KEYS
@@ -50,12 +52,35 @@ def get_disabled_maps() -> set[str]:
     return {str(x).strip().lower() for x in (mp.get("disabled_maps") or []) if x}
 
 
+def get_allowed_battle_modes() -> list[str]:
+    cfg = load_server_config()
+    mp = cfg.get("maps_pool") or {}
+    raw = mp.get("allowed_modes")
+    if isinstance(raw, list):
+        valid = [str(m).strip().lower() for m in raw if str(m).strip().lower() in ("territory", "annihilation")]
+        if valid:
+            return list(dict.fromkeys(valid))
+    if not bool(cfg.get("classic_mode_with_ai", True)):
+        return ["territory", "annihilation"]
+    return ["territory", "annihilation"]
+
+
 def get_enabled_maps_by_mode() -> tuple[list[str], list[str]]:
     """Returns `(enabled_territory_keys, enabled_classic_keys)` respecting Admin v2 `maps_pool`."""
     disabled = get_disabled_maps()
     terr = [m for m in ALL_TERRITORY_MAP_KEYS if m not in disabled]
     clas = [m for m in ALL_CLASSIC_MAP_KEYS if m not in disabled]
     return (terr or list(ALL_TERRITORY_MAP_KEYS)), (clas or list(ALL_CLASSIC_MAP_KEYS))
+
+
+def get_enabled_base_mask() -> int:
+    """Bitmask of base maps that have at least one enabled variant (Territory or Classic)."""
+    disabled = get_disabled_maps()
+    mask = 0
+    for idx, k in enumerate(ALL_BASE_KEYS):
+        if f"{k}_territory" not in disabled or k not in disabled:
+            mask |= 1 << idx
+    return mask or ALL_MAPS_MASK
 
 
 def get_enabled_playable_maps() -> list[str]:
@@ -73,18 +98,67 @@ def get_enabled_playable_maps() -> list[str]:
     return enabled
 
 
+def mask_to_hex(mask: int) -> str:
+    m = int(mask) & ALL_MAPS_MASK
+    if m == 0:
+        m = ALL_MAPS_MASK
+    return f"{m:04x}"
+
+
+def parse_mask_value(raw_mask: Any) -> int | None:
+    if raw_mask is None:
+        return None
+    if isinstance(raw_mask, int):
+        v = raw_mask & ALL_MAPS_MASK
+        return v if v else ALL_MAPS_MASK
+    s = str(raw_mask).strip().lower()
+    if not s:
+        return None
+    try:
+        if s.startswith("0x"):
+            v = int(s, 16)
+        elif all(c in "0123456789abcdef" for c in s) and (any(c in "abcdef" for c in s) or len(s) == 4):
+            v = int(s, 16)
+        else:
+            v = int(s, 10)
+        v &= ALL_MAPS_MASK
+        return v if v else ALL_MAPS_MASK
+    except ValueError:
+        return None
+
+
+def maps_list_to_mask(maps: list[str] | set[str] | tuple[str, ...] | None) -> int:
+    if not maps:
+        return ALL_MAPS_MASK
+    mask = 0
+    for item in maps:
+        norm = normalize_preferred_map(item)
+        if norm == "random":
+            return ALL_MAPS_MASK
+        idx = BATTLEFIELD_BIT_INDEX.get(norm)
+        if idx is not None:
+            mask |= 1 << idx
+    return mask or ALL_MAPS_MASK
+
+
+def mask_to_maps_list(mask: int) -> list[str]:
+    m = int(mask) & ALL_MAPS_MASK
+    if m == 0:
+        m = ALL_MAPS_MASK
+    return [k for idx, k in enumerate(ALL_BASE_KEYS) if (m & (1 << idx))]
+
+
 def normalize_preferred_map(raw: Any) -> str:
     """
-    Normalizes any user-supplied map selector (English/Russian name, base key, or `*_territory` key)
+    Normalizes any single map selector (English/Russian name, base key, or `*_territory` key)
     into either `"random"` or one of the 16 canonical base keys (e.g. `"oasis"`, `"changban"`).
     """
     s = str(raw or "").strip().lower()
-    if not s or s in ("random", "any", "all", "auto", "случайная", "случайно", "любая", "рандом", "0"):
+    if not s or s in ("random", "any", "all", "auto", "случайная", "случайно", "любая", "все", "рандом", "0"):
         return "random"
     base = s[:-10] if s.endswith("_territory") else s
     if base in BATTLEFIELD_BY_KEY:
         return base
-    # Match by exact or partial Russian / English display name or slug prefix
     s_clean = s.replace("-", " ").replace("_", " ")
     for m in VERIFIED_BATTLEFIELDS:
         k_clean = m["key"].replace("_", " ")
@@ -99,6 +173,45 @@ def normalize_preferred_map(raw: Any) -> str:
         if ru.startswith(s_clean) or en.startswith(s_clean) or k_clean.startswith(s_clean) or s_clean in ru or s_clean in en:
             return m["key"]
     return "random"
+
+
+def normalize_preferred_maps(
+    raw_maps: Any = None,
+    raw_mask: Any = None,
+    raw_single: Any = None,
+) -> tuple[list[str], int]:
+    """
+    Unified multi-map normalizer accepting:
+      - `raw_mask`: hex `"0006"` or int `6`
+      - `raw_maps`: list `["oasis", "changban"]` or comma-separated string `"oasis, changban"`
+      - `raw_single`: legacy `"random"` or `"oasis"`
+    Returns `(canonical_selected_base_keys, bitmask_int)`. Always selects >= 1 map.
+    """
+    if raw_mask is not None:
+        m = parse_mask_value(raw_mask)
+        if m is not None:
+            return mask_to_maps_list(m), m
+
+    if raw_maps is not None:
+        if isinstance(raw_maps, str):
+            raw_items = [p.strip() for p in raw_maps.replace(";", ",").split(",") if p.strip()]
+        elif isinstance(raw_maps, (list, tuple, set)):
+            raw_items = list(raw_maps)
+        else:
+            raw_items = []
+        if not raw_items:
+            return list(ALL_BASE_KEYS), ALL_MAPS_MASK
+        mask = maps_list_to_mask(raw_items)
+        return mask_to_maps_list(mask), mask
+
+    if raw_single is not None:
+        norm = normalize_preferred_map(raw_single)
+        if norm == "random":
+            return list(ALL_BASE_KEYS), ALL_MAPS_MASK
+        mask = 1 << BATTLEFIELD_BIT_INDEX[norm]
+        return [norm], mask
+
+    return list(ALL_BASE_KEYS), ALL_MAPS_MASK
 
 
 def map_display_name(map_key: str, lang: str = "ru") -> str:
@@ -117,7 +230,7 @@ def get_public_maps_payload() -> list[dict[str, Any]]:
     """Structured map list exposed by `/api/server/info` for TWA Launcher & tools."""
     disabled = get_disabled_maps()
     out: list[dict[str, Any]] = []
-    for m in VERIFIED_BATTLEFIELDS:
+    for idx, m in enumerate(VERIFIED_BATTLEFIELDS):
         k = m["key"]
         t_ok = f"{k}_territory" not in disabled
         c_ok = k not in disabled
@@ -131,6 +244,7 @@ def get_public_maps_payload() -> list[dict[str, Any]]:
         out.append(
             {
                 "key": k,
+                "bit": idx,
                 "name_ru": m["name_ru"],
                 "name_en": m["name_en"],
                 "hidden_unlock": bool(m["hidden_unlock"]),

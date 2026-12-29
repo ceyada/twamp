@@ -14,7 +14,13 @@ from aiohttp import web
 from server.config import get_catalog_meta, load_server_config, resolve_public_host
 from server.db.database import db
 from server.handlers.mods_handler import list_server_mods
-from server.maps_catalog import ALL_BASE_KEYS, get_public_maps_payload
+from server.maps_catalog import (
+    ALL_BASE_KEYS,
+    get_allowed_battle_modes,
+    get_enabled_base_mask,
+    get_public_maps_payload,
+    mask_to_hex,
+)
 from server.security import (
     check_ip_rate_limit,
     get_client_ip,
@@ -317,13 +323,17 @@ async def handle_api_set_active_player(request: web.Request) -> web.Response:
         return web.json_response({"status": "error", "message": "Invalid session token"}, status=401)
     bind_ip_token(request.remote, resolved["token"])
     uid_int = int(resolved["user_id"])
-    # Optional Launcher-supplied battle mode & map preferences
+    # Optional Launcher-supplied battle mode & multi-map preferences
     pref_modes = body.get("preferred_modes") if isinstance(body.get("preferred_modes"), list) else None
+    pref_maps = body.get("preferred_maps") if "preferred_maps" in body else None
+    pref_mask = body.get("preferred_mask") if "preferred_mask" in body else None
     pref_map = body.get("preferred_map") if "preferred_map" in body else None
-    if pref_modes is not None or pref_map is not None:
+    if pref_modes is not None or pref_maps is not None or pref_mask is not None or pref_map is not None:
         match_prefs = db.set_match_prefs(
             uid_int,
             modes=[str(m) for m in pref_modes] if pref_modes is not None else None,
+            preferred_maps=pref_maps,
+            preferred_mask=pref_mask,
             preferred_map=str(pref_map) if pref_map is not None else None,
         )
     else:
@@ -346,7 +356,9 @@ async def handle_api_set_active_player(request: web.Request) -> web.Response:
 async def handle_api_match_prefs(request: web.Request) -> web.Response:
     """
     `GET/POST /api/player/match_prefs` — reads or updates a player's battle mode
-    (`modes`: `["territory"]`, `["annihilation"]`, or both) and preferred map (`map`: `"random"` or one of 16 maps).
+    (`modes`: subset of `["territory", "annihilation"]`) and multi-map filter
+    (`maps`: list of map keys, or `mask`: 4-hex bitmask, or legacy `map`: single key / `"random"`).
+    Also live-updates any active matchmaking ticket for this player!
     """
     body = await read_json_body(request) if request.method == "POST" else {}
     tok = (
@@ -362,12 +374,19 @@ async def handle_api_match_prefs(request: web.Request) -> web.Response:
     uid_int = int(resolved["user_id"])
     if request.method == "POST":
         modes_in = body.get("modes") if isinstance(body.get("modes"), list) else None
+        maps_in = body.get("maps") if "maps" in body else body.get("preferred_maps")
+        mask_in = body.get("mask") if "mask" in body else body.get("preferred_mask")
         map_in = body.get("map") if "map" in body else body.get("preferred_map")
         prefs = db.set_match_prefs(
             uid_int,
             modes=[str(m) for m in modes_in] if modes_in is not None else None,
+            preferred_maps=maps_in,
+            preferred_mask=mask_in,
             preferred_map=str(map_in) if map_in is not None else None,
         )
+        mm = request.app.get("matchmaker")
+        if mm and hasattr(mm, "update_user_ticket_prefs"):
+            mm.update_user_ticket_prefs(str(uid_int), prefs["modes"], prefs["maps"])
     else:
         prefs = db.get_match_prefs(uid_int)
     return web.json_response(
@@ -375,8 +394,13 @@ async def handle_api_match_prefs(request: web.Request) -> web.Response:
             "status": "ok",
             "user_id": uid_int,
             "modes": prefs["modes"],
+            "maps": prefs["maps"],
+            "all_maps": prefs["all_maps"],
+            "mask": prefs["mask"],
             "map": prefs["map"],
-            "maps": get_public_maps_payload(),
+            "allowed_modes": get_allowed_battle_modes(),
+            "enabled_mask": mask_to_hex(get_enabled_base_mask()),
+            "available_maps": get_public_maps_payload(),
         }
     )
 
@@ -428,7 +452,8 @@ async def handle_api_server_info(request: web.Request) -> web.Response:
             "max_players": 200,
             "registered_accounts": counts["registered_accounts"],
             "factions": factions,
-            "battle_modes": ["territory", "annihilation"],
+            "battle_modes": get_allowed_battle_modes(),
+            "enabled_maps_mask": mask_to_hex(get_enabled_base_mask()),
             "maps": get_public_maps_payload(),
             "vip_multiplier": float(cfg.get("vip_reward_multiplier", 1.5)),
             "external_checkout_url": str((cfg.get("monetization") or {}).get("external_checkout_url") or ""),
@@ -474,9 +499,10 @@ async def handle_twa_mod_status(request: web.Request) -> web.Response:
                 "territory": counts["queue"]["territory"],
                 "annihilation": counts["queue"]["annihilation"],
             },
-            "allowed": ["territory", "annihilation"],
+            "allowed": get_allowed_battle_modes(),
         },
-        "maps": ["random"] + [m["key"] for m in get_public_maps_payload()],
+        "maps": list(ALL_BASE_KEYS),
+        "enabled_mask": mask_to_hex(get_enabled_base_mask()),
         "battles": battles_out,
     }
     return web.Response(
@@ -489,20 +515,35 @@ async def handle_queue_modes_rpc(request: web.Request) -> web.Response:
     """
     `POST /v2/rpc/queue_modes?unwrap` called by `twa_mod.dll`.
     CRITICAL (`0x10001b5b` in `twa_mod.dll`): the response body MUST begin with `{"modes"`
-    and fit within 255 bytes! Also carries `"map"` for the in-game Map Selector button!
+    and fit within 255 bytes! Uses a compact 4-hex bitmask (`"mask":"ffff"`) for all 16 maps
+    (~68 bytes total — 3.7x smaller than the 255-byte limit!).
     """
     body = await read_json_body(request)
     user = resolve_request_user(request, body)
     uid = int(user["user_id"])
 
     modes_in = [str(m) for m in body["modes"]] if isinstance(body.get("modes"), list) else None
+    mask_in = body.get("mask") if "mask" in body else None
+    maps_in = body.get("maps") if isinstance(body.get("maps"), list) else None
     map_in = str(body["map"]) if isinstance(body.get("map"), str) else None
-    if modes_in is not None or map_in is not None:
-        prefs = db.set_match_prefs(uid, modes=modes_in, preferred_map=map_in)
+    if modes_in is not None or mask_in is not None or maps_in is not None or map_in is not None:
+        prefs = db.set_match_prefs(
+            uid,
+            modes=modes_in,
+            preferred_mask=mask_in,
+            preferred_maps=maps_in,
+            preferred_map=map_in,
+        )
+        mm = request.app.get("matchmaker")
+        if mm and hasattr(mm, "update_user_ticket_prefs"):
+            mm.update_user_ticket_prefs(str(uid), prefs["modes"], prefs["maps"])
     else:
         prefs = db.get_match_prefs(uid)
 
-    compact = json.dumps({"modes": prefs["modes"], "map": prefs["map"]}, separators=(",", ":"))
+    compact = json.dumps(
+        {"modes": prefs["modes"], "mask": prefs["mask"], "map": prefs["map"]},
+        separators=(",", ":"),
+    )
     return web.Response(text=compact, content_type="application/json")
 
 

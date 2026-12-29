@@ -102,6 +102,7 @@ class ArenaDatabase:
                     properties_json TEXT NOT NULL DEFAULT '{}',
                     queue_modes_json TEXT NOT NULL DEFAULT '["territory","annihilation"]',
                     preferred_map TEXT NOT NULL DEFAULT 'random',
+                    preferred_maps_json TEXT NOT NULL DEFAULT '[]',
                     onboarding_seen INTEGER NOT NULL DEFAULT 0
                 );
 
@@ -249,6 +250,8 @@ class ArenaDatabase:
                 conn.execute("ALTER TABLE profiles ADD COLUMN onboarding_seen INTEGER NOT NULL DEFAULT 0")
             if "preferred_map" not in cols:
                 conn.execute("ALTER TABLE profiles ADD COLUMN preferred_map TEXT NOT NULL DEFAULT 'random'")
+            if "preferred_maps_json" not in cols:
+                conn.execute("ALTER TABLE profiles ADD COLUMN preferred_maps_json TEXT NOT NULL DEFAULT '[]'")
             acc_cols = {r["name"] for r in conn.execute("PRAGMA table_info(accounts)").fetchall()}
             if "is_banned" not in acc_cols:
                 conn.execute("ALTER TABLE accounts ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0")
@@ -1159,29 +1162,54 @@ class ArenaDatabase:
         return valid
 
     def get_preferred_map(self, user_id: int) -> str:
-        from server.maps_catalog import normalize_preferred_map
-
-        with _DB_LOCK, self._connect() as conn:
-            row = conn.execute("SELECT preferred_map FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
-            if not row:
-                return "random"
-            return normalize_preferred_map(row["preferred_map"])
+        prefs = self.get_match_prefs(user_id)
+        return prefs["map"]
 
     def set_preferred_map(self, user_id: int, preferred_map: str) -> str:
-        from server.maps_catalog import normalize_preferred_map
-
-        norm = normalize_preferred_map(preferred_map)
-        with _DB_LOCK, self._connect() as conn:
-            conn.execute(
-                "UPDATE profiles SET preferred_map = ? WHERE user_id = ?",
-                (norm, user_id),
-            )
-        return norm
+        prefs = self.set_match_prefs(user_id, preferred_map=preferred_map)
+        return prefs["map"]
 
     def get_match_prefs(self, user_id: int) -> dict[str, Any]:
+        from server.maps_catalog import (
+            ALL_BASE_KEYS,
+            ALL_MAPS_MASK,
+            mask_to_hex,
+            normalize_preferred_maps,
+        )
+
+        modes = self.get_queue_modes(user_id)
+        with _DB_LOCK, self._connect() as conn:
+            row = conn.execute(
+                "SELECT preferred_map, preferred_maps_json FROM profiles WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+
+        maps_list = list(ALL_BASE_KEYS)
+        mask_int = ALL_MAPS_MASK
+        if row:
+            raw_json = row["preferred_maps_json"] or "[]"
+            parsed: list[str] = []
+            try:
+                cand = json.loads(raw_json)
+                if isinstance(cand, list):
+                    parsed = [str(x) for x in cand if x]
+            except Exception:
+                parsed = []
+            if parsed:
+                maps_list, mask_int = normalize_preferred_maps(raw_maps=parsed)
+            else:
+                legacy_single = str(row["preferred_map"] or "random")
+                if legacy_single and legacy_single != "random":
+                    maps_list, mask_int = normalize_preferred_maps(raw_single=legacy_single)
+
+        all_selected = mask_int == ALL_MAPS_MASK
+        legacy_map = maps_list[0] if len(maps_list) == 1 else "random"
         return {
-            "modes": self.get_queue_modes(user_id),
-            "map": self.get_preferred_map(user_id),
+            "modes": modes,
+            "maps": maps_list,
+            "all_maps": all_selected,
+            "mask": mask_to_hex(mask_int),
+            "map": legacy_map,
         }
 
     def set_match_prefs(
@@ -1189,10 +1217,29 @@ class ArenaDatabase:
         user_id: int,
         modes: list[str] | None = None,
         preferred_map: str | None = None,
+        preferred_maps: list[str] | str | None = None,
+        preferred_mask: str | int | None = None,
     ) -> dict[str, Any]:
-        cur_modes = self.set_queue_modes(user_id, modes) if modes is not None else self.get_queue_modes(user_id)
-        cur_map = self.set_preferred_map(user_id, preferred_map) if preferred_map is not None else self.get_preferred_map(user_id)
-        return {"modes": cur_modes, "map": cur_map}
+        from server.maps_catalog import ALL_MAPS_MASK, normalize_preferred_maps
+
+        if modes is not None:
+            self.set_queue_modes(user_id, modes)
+
+        if preferred_mask is not None or preferred_maps is not None or preferred_map is not None:
+            maps_list, mask_int = normalize_preferred_maps(
+                raw_maps=preferred_maps,
+                raw_mask=preferred_mask,
+                raw_single=preferred_map,
+            )
+            store_json = "[]" if mask_int == ALL_MAPS_MASK else json.dumps(maps_list, separators=(",", ":"))
+            legacy_single = maps_list[0] if len(maps_list) == 1 else "random"
+            with _DB_LOCK, self._connect() as conn:
+                conn.execute(
+                    "UPDATE profiles SET preferred_map = ?, preferred_maps_json = ? WHERE user_id = ?",
+                    (legacy_single, store_json, user_id),
+                )
+
+        return self.get_match_prefs(user_id)
 
     # ------------------------------------------------------------------
     # Transactional `/event/` Purchase Option & Loadout Processor

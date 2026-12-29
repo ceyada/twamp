@@ -1,51 +1,80 @@
--- Run by twa_mod.dll in the frontend's Lua env (frontend_scripted.lua's), each time the frontend
--- is built and whenever this file changes. twa_status() is the latest /api/status body (or ""),
--- twa_modes() is the latest /v2/rpc/queue_modes response, twa_queue_modes(json) posts preferences,
--- twa_log(text) writes to twa_mod.log. m_root is the frontend's UI root.
+-- Total War: Arena — Open Multiplayer In-Game Mode & Multi-Map Filter (`twa_mod.lua` v1.6)
+-- Runs inside frontend_scripted.lua's Lua 5.1 environment via `twa_mod.dll`.
+-- Provides:
+--   1. Live Mode Checkboxes (`Territory` / `Classic`) next to PLAY
+--   2. Native `[ MAPS: All (16) v ]` button that opens a full in-game 16-map checkbox submenu
+--      (All 16 / Hidden 4 ★ / Individual map checkboxes / Done)
+--   3. Compact 4-hex bitmask sync via `/v2/rpc/queue_modes?unwrap` (works with server intersection matchmaking!)
+--   4. Live Online & Queue status indicator, auto-localized RU / EN
 
-local MAP_LABELS = {
-  random              = {ru = "Случайная",        en = "Random"},
-  rubicon             = {ru = "Рубикон",          en = "Rubicon"},
-  oasis               = {ru = "Оазис",            en = "Oasis"},
-  changban            = {ru = "Чанбань",          en = "Changban"},
-  vesuvius            = {ru = "Везувий",          en = "Vesuvius"},
-  mycale              = {ru = "Микале",           en = "Mycale"},
-  salernum            = {ru = "Салернум",         en = "Salernum"},
-  alps                = {ru = "Альпы",            en = "Alps"},
-  thermopylae         = {ru = "Фермопилы",        en = "Thermopylae"},
-  marathon            = {ru = "Марафон",          en = "Marathon"},
-  teutoburg_forest    = {ru = "Тевтобург",        en = "Teutoburg"},
-  capitoline_hill     = {ru = "Капитолий",        en = "Capitoline"},
-  capua               = {ru = "Капуя",            en = "Capua"},
-  gergovia            = {ru = "Герговия",         en = "Gergovia"},
-  germania            = {ru = "Германия",         en = "Germania"},
-  hadrians_wall       = {ru = "Вал Адриана",      en = "Hadrian's Wall"},
-  passage_of_augustus = {ru = "Перевал Августа",  en = "Passage of Aug."},
+local CANONICAL_MAPS = {
+  {key = "rubicon",             bit = 0,  ru = "Рубикон",          en = "Rubicon",         hidden = false},
+  {key = "oasis",               bit = 1,  ru = "Оазис (нов.)",     en = "Oasis (new)",     hidden = true},
+  {key = "changban",            bit = 2,  ru = "Чанбань (нов.)",   en = "Changban (new)",  hidden = true},
+  {key = "vesuvius",            bit = 3,  ru = "Везувий (нов.)",   en = "Vesuvius (new)",  hidden = true},
+  {key = "mycale",              bit = 4,  ru = "Микале (нов.)",    en = "Mycale (new)",    hidden = true},
+  {key = "salernum",            bit = 5,  ru = "Салернум",         en = "Salernum",        hidden = false},
+  {key = "alps",                bit = 6,  ru = "Альпы",            en = "Alps",            hidden = false},
+  {key = "thermopylae",         bit = 7,  ru = "Фермопилы",        en = "Thermopylae",     hidden = false},
+  {key = "marathon",            bit = 8,  ru = "Марафон",          en = "Marathon",        hidden = false},
+  {key = "teutoburg_forest",    bit = 9,  ru = "Тевтобург",        en = "Teutoburg",       hidden = false},
+  {key = "capitoline_hill",     bit = 10, ru = "Капитолий",        en = "Capitoline",      hidden = false},
+  {key = "capua",               bit = 11, ru = "Капуя",            en = "Capua",           hidden = false},
+  {key = "gergovia",            bit = 12, ru = "Герговия",         en = "Gergovia",        hidden = false},
+  {key = "germania",            bit = 13, ru = "Германия",         en = "Germania",        hidden = false},
+  {key = "hadrians_wall",       bit = 14, ru = "Вал Адриана",      en = "Hadrian's Wall",  hidden = false},
+  {key = "passage_of_augustus", bit = 15, ru = "Перевал Августа",  en = "Passage of Aug.", hidden = false},
 }
 
-local DEFAULT_MAPS = {
-  "random", "rubicon", "oasis", "changban", "vesuvius", "mycale",
-  "salernum", "alps", "thermopylae", "marathon", "teutoburg_forest",
-  "capitoline_hill", "capua", "gergovia", "germania", "hadrians_wall",
-  "passage_of_augustus"
-}
+local ALL_MASK = 65535 -- 0xFFFF (16 maps)
+local HIDDEN_MASK = 30 -- bits 1,2,3,4 (oasis, changban, vesuvius, mycale)
+local POW2 = {1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768}
+
+local function has_bit(mask, bit_idx)
+  local p = POW2[bit_idx + 1]
+  if not p then return false end
+  return math.floor((mask or 0) / p) % 2 == 1
+end
+
+local function mask_and(a, b)
+  local res = 0
+  for i = 0, 15 do
+    if has_bit(a, i) and has_bit(b, i) then res = res + POW2[i + 1] end
+  end
+  return res
+end
+
+local function popcount(mask)
+  local c = 0
+  for i = 0, 15 do
+    if has_bit(mask, i) then c = c + 1 end
+  end
+  return c
+end
+
+local function parse_hex_mask(hex_str, fallback)
+  if type(hex_str) ~= "string" or hex_str == "" then return fallback or ALL_MASK end
+  local n = tonumber(hex_str, 16)
+  if not n or n <= 0 then return fallback or ALL_MASK end
+  return math.floor(n) % 65536
+end
+
+local function fmt_hex_mask(mask)
+  local m = math.floor(mask or ALL_MASK) % 65536
+  if m <= 0 then m = ALL_MASK end
+  return string.format("%04x", m)
+end
 
 local function detect_ru()
   if not m_root then return false end
   local top = m_root:Find("top_frame")
-  local pb = top and UIComponent(top):Find("play_button")
-  if pb then
-    local ok, txt = pcall(function() return UIComponent(pb):GetStateText() end)
-    if ok and type(txt) == "string" and (txt:find("\208") or txt:find("\209")) then
-      return true
-    end
-  end
-  -- Fallback: inspect top menu tab text ("АРМИИ" vs "ARMIES")
-  local arm = top and UIComponent(top):Find("armies_tab")
-  if arm then
-    local ok, txt = pcall(function() return UIComponent(arm):GetStateText() end)
-    if ok and type(txt) == "string" and (txt:find("\208") or txt:find("\209")) then
-      return true
+  for _, cname in ipairs({"play_button", "armies_tab"}) do
+    local c = top and UIComponent(top):Find(cname)
+    if c then
+      local ok, txt = pcall(function() return UIComponent(c):GetStateText() end)
+      if ok and type(txt) == "string" and (txt:find("\208") or txt:find("\209")) then
+        return true
+      end
     end
   end
   return false
@@ -54,18 +83,17 @@ end
 local function is_ru()
   if twa_lang_ru == nil then
     local ok, res = pcall(detect_ru)
-    if ok and res then twa_lang_ru = true else twa_lang_ru = false end
+    twa_lang_ru = (ok and res) and true or false
   end
   return twa_lang_ru
 end
 
-local function map_label(key)
-  local entry = MAP_LABELS[key]
-  if entry then return is_ru() and entry.ru or entry.en end
-  return tostring(key or "random")
+local function map_short_name(entry)
+  local raw = is_ru() and entry.ru or entry.en
+  return raw:gsub(" %(нов%.%)$", ""):gsub(" %(new%)$", "")
 end
 
-local function count(body, pattern)
+local function count_matches(body, pattern)
   local n = 0
   for _ in body:gmatch(pattern) do n = n + 1 end
   return n
@@ -80,7 +108,7 @@ local function queue_text(body)
   local players = queue and tonumber(queue:match('"players":(%d+)'))
   if not players then return nil end
   local online = tonumber(body:match('"online":(%d+)'))
-  local territory, annihilation = count(body, '"mode":"territory"'), count(body, '"mode":"annihilation"')
+  local territory, annihilation = count_matches(body, '"mode":"territory"'), count_matches(body, '"mode":"annihilation"')
   local modes = body:match('"modes":(%b{})') or ""
   if is_ru() then
     local text = string.format("%d в очереди", players)
@@ -97,17 +125,6 @@ local function queue_text(body)
     "Battles: %d\nTerritory (Respawn): %d in queue, %d battles\nClassic (1 Life): %d in queue, %d battles",
     territory + annihilation, queued_in(modes, "territory"), territory, queued_in(modes, "annihilation"), annihilation
   )
-end
-
-local function parse_server_maps(body)
-  local arr = body:match('"maps":%[(.-)%]')
-  if not arr then return DEFAULT_MAPS end
-  local out = {}
-  for m in arr:gmatch('"([^"]+)"') do
-    out[#out + 1] = m
-  end
-  if #out < 2 then return DEFAULT_MAPS end
-  return out
 end
 
 local function x_of(name)
@@ -146,7 +163,36 @@ local function label(text)
   return twa_label
 end
 
--- Battle Mode checkboxes (`Territory` / `Classic`) + clickable Map Selector button (`Map: Random / Oasis / ...`)
+-- Helper to style a native `basic_button` and keep text consistent across active/hover/down/inactive
+local function set_basic_btn_text(btn, cache_key, full_txt, locked)
+  if not btn then return end
+  if twa_btn_texts[cache_key] == full_txt then return end
+  local cur_st = btn:CurrentState()
+  if not cur_st or cur_st == "" or cur_st == "NewState" then cur_st = "active" end
+  for _, st in ipairs({"active", "hover", "down", "inactive"}) do
+    pcall(function()
+      btn:SetState(st)
+      btn:SetStateText(full_txt)
+    end)
+  end
+  btn:SetState(locked and "inactive" or cur_st)
+  twa_btn_texts[cache_key] = full_txt
+end
+
+local function make_basic_btn(name, w, h, prio)
+  local raw = m_root:CreateComponent(name, "ui/templates/basic_button")
+  if not raw then error("no basic_button for " .. name) end
+  local btn = UIComponent(raw)
+  btn:PropagatePriority(prio or 100)
+  btn:SetDockingPoint(0, 0)
+  btn:Resize(w, h)
+  btn:SetInteractive(true)
+  btn:SetDisabled(false)
+  btn:SetState("active")
+  return btn
+end
+
+-- Battle Mode checkboxes (`Territory` / `Classic`)
 TWA_TABS_END, TWA_BOX_STEP, TWA_PLAY_GAP, TWA_BOX_Y, TWA_BOX_Y_LOW = 640, 152, 8, 5, 48
 local MODES = {
   {"territory", "Территория", "Territory"},
@@ -161,7 +207,6 @@ local function checkboxes()
   if not twa_boxes then
     twa_boxes = {}
     for _, mode in ipairs(MODES) do
-      -- Keep direct child of m_root (full-screen hit-test!) so clicks at y=48+ are never clipped by top_frame!
       local box = m_root:CreateComponent("twa_mode_" .. mode[1], "ui/templates/checkbox")
       if not box then twa_boxes = nil error("no checkbox template") end
       twa_boxes[mode[1]] = UIComponent(box)
@@ -189,54 +234,175 @@ local function checkboxes()
   return twa_boxes
 end
 
-local function set_map_button_text(full_txt)
-  if not twa_map_btn then return end
-  if twa_map_btn_last_txt == full_txt then return end
-  local cur_st = twa_map_btn:CurrentState()
-  if not cur_st or cur_st == "" or cur_st == "NewState" then cur_st = "active" end
-  for _, st in ipairs({"active", "hover", "down", "inactive"}) do
-    pcall(function()
-      twa_map_btn:SetState(st)
-      twa_map_btn:SetStateText(full_txt)
-    end)
+local function ticked(box) return box:CurrentState():find("selected") ~= nil end
+
+local function set_box_checked(box, on, locked)
+  local target = locked and (on and "selected_inactive" or "inactive") or (on and "selected" or "active")
+  if ticked(box) ~= on or (locked and not box:CurrentState():find("inactive")) or (not locked and box:CurrentState():find("inactive")) then
+    box:SetState(target)
   end
-  twa_map_btn:SetState(twa_boxes_locked and "inactive" or cur_st)
-  twa_map_btn_last_txt = full_txt
+  box:SetDisabled(locked)
+end
+
+-- Map Filter Toggle Button (`[ КАРТЫ: ВСЕ (16) v ]`)
+local function map_button_caption()
+  local en_mask = twa_enabled_mask or ALL_MASK
+  local eff = mask_and(twa_selected_mask or ALL_MASK, en_mask)
+  if eff == 0 then eff = en_mask end
+  local sel_cnt = popcount(eff)
+  local tot_cnt = popcount(en_mask)
+  local arrow = twa_map_panel_open and " ▲" or " ▼"
+  if sel_cnt >= tot_cnt then
+    return (is_ru() and string.format("Карты: Все (%d)", tot_cnt) or string.format("Maps: All (%d)", tot_cnt)) .. arrow
+  elseif sel_cnt == 1 then
+    for _, entry in ipairs(CANONICAL_MAPS) do
+      if has_bit(eff, entry.bit) then
+        local prefix = is_ru() and "Карта: " or "Map: "
+        return prefix .. map_short_name(entry) .. arrow
+      end
+    end
+  end
+  return (is_ru() and string.format("Карты: %d / %d", sel_cnt, tot_cnt) or string.format("Maps: %d / %d", sel_cnt, tot_cnt)) .. arrow
 end
 
 local function map_button()
   if not twa_map_btn then
-    -- Direct child of m_root so mouse hit-testing at y=48..80 is NEVER clipped by top_frame's 44px height!
-    local btn = m_root:CreateComponent("twa_map_btn", "ui/templates/basic_button")
-    if not btn then error("no basic_button template") end
-    twa_map_btn = UIComponent(btn)
-    twa_map_btn:PropagatePriority(100)
-    twa_map_btn:SetInteractive(true)
-    twa_map_btn:SetDisabled(false)
-    twa_map_btn:SetState("active")
-    twa_map_btn_last_txt = nil
+    twa_map_btn = make_basic_btn("twa_map_btn", 224, 30, 100)
     twa_log("twa map selector button created")
   end
-  twa_map_btn:SetDockingPoint(0, 0)
-  twa_map_btn:Resize(218, 30)
-  local prefix = is_ru() and "Карта: " or "Map: "
-  local full_txt = prefix .. map_label(twa_selected_map or "random")
-  set_map_button_text(full_txt)
+  set_basic_btn_text(twa_map_btn, "map_btn", map_button_caption(), twa_boxes_locked)
   twa_map_btn:SetTooltipText(is_ru()
-    and "Нажмите, чтобы переключить карту для боя (16 карт, вкл. Оазис, Чанбань, Везувий, Микале).\nТакже можно выбрать командой в чате: /map <название> или /maps"
-    or "Click to cycle your preferred battle map (16 maps, incl. Oasis, Changban, Vesuvius, Mycale).\nYou can also pick via chat: /map <name> or /maps")
+    and "Открыть фильтр карт: выберите галочками все 16 карт или только любимые (вкл. Оазис, Чанбань, Везувий, Микале).\nСервер подбирает бои строго с учётом ваших галочек!"
+    or "Open Map Filter: tick all 16 maps or any subset (incl. Oasis, Changban, Vesuvius, Mycale).\nServer matchmaking intersects players' chosen modes & maps!")
   return twa_map_btn
 end
 
-local function ticked(box) return box:CurrentState():find("selected") ~= nil end
+-- In-Game Multi-Map Checkbox Submenu Panel (`twa_map_panel` + 3 quick buttons + 16 checkboxes)
+local PANEL_W, PANEL_H = 426, 366
 
-local function prefs_json(has, map_key)
+local function ensure_map_submenu()
+  if not twa_map_panel then
+    local bg = m_root:CreateComponent("twa_map_panel", "ui/templates/background_for_dialogue_box")
+    if not bg then error("no background_for_dialogue_box template") end
+    twa_map_panel = UIComponent(bg)
+    twa_map_panel:PropagatePriority(140)
+    twa_map_panel:SetDockingPoint(0, 0)
+    twa_map_panel:Resize(PANEL_W, PANEL_H)
+    twa_map_panel:SetInteractive(true)
+    twa_map_panel:SetVisible(false)
+
+    twa_btn_all = make_basic_btn("twa_btn_all", 118, 28, 150)
+    twa_btn_hidden = make_basic_btn("twa_btn_hidden", 142, 28, 150)
+    twa_btn_close = make_basic_btn("twa_btn_close", 122, 28, 150)
+    twa_btn_all:SetVisible(false)
+    twa_btn_hidden:SetVisible(false)
+    twa_btn_close:SetVisible(false)
+
+    twa_map_chks = {}
+    for _, entry in ipairs(CANONICAL_MAPS) do
+      local cb = m_root:CreateComponent("twa_mchk_" .. entry.key, "ui/templates/checkbox")
+      if not cb then error("no checkbox for map " .. entry.key) end
+      local c = UIComponent(cb)
+      c:PropagatePriority(150)
+      c:SetDockingPoint(0, 0)
+      c:Resize(196, 34)
+      c:SetInteractive(true)
+      local lbl = UIComponent(c:Find("label_tx"))
+      lbl:Resize(166, 34)
+      lbl:SetInteractive(false)
+      c:SetVisible(false)
+      twa_map_chks[entry.bit] = c
+    end
+    twa_log("twa map filter submenu created (16 checkboxes)")
+  end
+  -- Refresh localized texts
+  local tot = popcount(twa_enabled_mask or ALL_MASK)
+  set_basic_btn_text(twa_btn_all, "btn_all", is_ru() and string.format("Все (%d)", tot) or string.format("All (%d)", tot), false)
+  set_basic_btn_text(twa_btn_hidden, "btn_hid", is_ru() and "Новые (4)" or "New (4)", false)
+  set_basic_btn_text(twa_btn_close, "btn_cls", is_ru() and "Готово" or "Done", false)
+
+  local en_mask = twa_enabled_mask or ALL_MASK
+  for _, entry in ipairs(CANONICAL_MAPS) do
+    local c = twa_map_chks[entry.bit]
+    if c then
+      local txt = is_ru() and entry.ru or entry.en
+      UIComponent(c:Find("label_tx")):SetStateText(txt)
+      local allowed = has_bit(en_mask, entry.bit)
+      c:SetTooltipText(allowed
+        and (is_ru() and ("Включить карту «" .. map_short_name(entry) .. "» в поиск боя") or ("Include " .. map_short_name(entry) .. " in matchmaking"))
+        or (is_ru() and "Отключена администратором сервера" or "Disabled by server admin"))
+    end
+  end
+end
+
+local function apply_mask_to_submenu_checks()
+  if not twa_map_chks then return end
+  local en_mask = twa_enabled_mask or ALL_MASK
+  local sel = mask_and(twa_selected_mask or ALL_MASK, en_mask)
+  if sel == 0 then sel = en_mask end
+  for _, entry in ipairs(CANONICAL_MAPS) do
+    local c = twa_map_chks[entry.bit]
+    if c then
+      local allowed = has_bit(en_mask, entry.bit)
+      local on = allowed and has_bit(sel, entry.bit)
+      set_box_checked(c, on, (not allowed) or twa_boxes_locked)
+    end
+  end
+end
+
+local function layout_map_submenu()
+  if not twa_map_panel then return end
+  local vis = twa_map_panel_open and (not twa_boxes_locked)
+  twa_map_panel:SetVisible(vis)
+  twa_btn_all:SetVisible(vis)
+  twa_btn_hidden:SetVisible(vis)
+  twa_btn_close:SetVisible(vis)
+  if not vis then
+    for _, c in pairs(twa_map_chks) do c:SetVisible(false) end
+    return
+  end
+
+  local play_x = x_of("play_button")
+  local right_x = x_of("top_frame_right")
+  local px = play_x + 90
+  if px + PANEL_W > right_x + 360 then
+    px = math.max(16, right_x + 360 - PANEL_W)
+  end
+  local py = 84
+
+  twa_map_panel:MoveTo(px, py)
+  twa_btn_all:MoveTo(px + 14, py + 14)
+  twa_btn_hidden:MoveTo(px + 140, py + 14)
+  twa_btn_close:MoveTo(px + 290, py + 14)
+
+  for idx, entry in ipairs(CANONICAL_MAPS) do
+    local c = twa_map_chks[entry.bit]
+    if c then
+      local col = (idx - 1) % 2
+      local row = math.floor((idx - 1) / 2)
+      c:MoveTo(px + 14 + col * 202, py + 54 + row * 37)
+      c:SetVisible(true)
+    end
+  end
+end
+
+local function set_submenu_open(open_flag)
+  ensure_map_submenu()
+  twa_map_panel_open = open_flag and (not twa_boxes_locked) or false
+  if twa_map_panel_open then
+    apply_mask_to_submenu_checks()
+  end
+  layout_map_submenu()
+  pcall(map_button)
+end
+
+-- Serialization & Server Sync (`{"modes":[...],"mask":"ffff"}` <= 60 bytes!)
+local function prefs_json(has_mode, mask_val)
   local list = {}
   for _, mode in ipairs(MODES) do
-    if has(mode[1]) then list[#list + 1] = '"' .. mode[1] .. '"' end
+    if has_mode(mode[1]) then list[#list + 1] = '"' .. mode[1] .. '"' end
   end
-  local mk = tostring(map_key or twa_selected_map or "random")
-  return '{"modes":[' .. table.concat(list, ",") .. '],"map":"' .. mk .. '"}', #list
+  return '{"modes":[' .. table.concat(list, ",") .. '],"mask":"' .. fmt_hex_mask(mask_val) .. '"}', #list
 end
 
 local function queued()
@@ -250,44 +416,69 @@ local function lock_controls()
   local locked = queued()
   if locked == twa_boxes_locked then return end
   twa_boxes_locked = locked
+  if locked and twa_map_panel_open then
+    twa_map_panel_open = false
+    pcall(layout_map_submenu)
+  end
   if twa_boxes then
     for _, box in pairs(twa_boxes) do
-      local on = ticked(box)
-      box:SetState(locked and (on and "selected_inactive" or "inactive") or (on and "selected" or "active"))
-      box:SetDisabled(locked)
+      set_box_checked(box, ticked(box), locked)
     end
   end
   if twa_map_btn then
     twa_map_btn:SetState(locked and "inactive" or "active")
     twa_map_btn:SetDisabled(locked)
+    pcall(map_button)
   end
 end
 
 TWA_SEND_TICKS = 5
 
+local function send_current_prefs()
+  if not twa_boxes then return end
+  local wanted, n = prefs_json(function(mode) return ticked(twa_boxes[mode]) end, twa_selected_mask or ALL_MASK)
+  if n == 0 then return end
+  twa_modes_sent, twa_modes_wait = wanted, TWA_SEND_TICKS
+  twa_queue_modes(wanted)
+end
+
 local function show_prefs(boxes, reply)
   local locked = twa_boxes_locked
   for mode, box in pairs(boxes) do
     local on = reply:find('"' .. mode .. '"') ~= nil
-    if on ~= ticked(box) then
-      box:SetState(locked and (on and "selected_inactive" or "inactive") or (on and "selected" or "active"))
-    end
+    set_box_checked(box, on, locked)
   end
-  local m = reply:match('"map":"([^"]+)"')
-  if m and m ~= "" then
-    twa_selected_map = m
-  elseif not twa_selected_map then
-    twa_selected_map = "random"
+  local hex_m = reply:match('"mask":"([0-9a-fA-F]+)"')
+  if hex_m then
+    twa_selected_mask = parse_hex_mask(hex_m, ALL_MASK)
+  elseif not twa_selected_mask then
+    twa_selected_mask = ALL_MASK
   end
+  apply_mask_to_submenu_checks()
   pcall(map_button)
 end
 
-local function send_current_prefs()
-  if not twa_boxes then return end
-  local wanted, n = prefs_json(function(mode) return ticked(twa_boxes[mode]) end, twa_selected_map)
-  if n == 0 then return end
-  twa_modes_sent, twa_modes_wait = wanted, TWA_SEND_TICKS
-  twa_queue_modes(wanted)
+local function read_submenu_mask()
+  if not (twa_map_panel_open and twa_map_chks) then return twa_selected_mask or ALL_MASK, false end
+  local en_mask = twa_enabled_mask or ALL_MASK
+  local m = 0
+  for _, entry in ipairs(CANONICAL_MAPS) do
+    local c = twa_map_chks[entry.bit]
+    if c and has_bit(en_mask, entry.bit) and ticked(c) then
+      m = m + POW2[entry.bit + 1]
+    end
+  end
+  if m == 0 then
+    -- Prevent unchecking the very last map: keep previous selection ticked!
+    apply_mask_to_submenu_checks()
+    return twa_selected_mask or en_mask, false
+  end
+  if m ~= (twa_selected_mask or ALL_MASK) then
+    twa_selected_mask = m
+    pcall(map_button)
+    return m, true
+  end
+  return m, false
 end
 
 local function sync_prefs()
@@ -295,14 +486,24 @@ local function sync_prefs()
   pcall(map_button)
   local reply = twa_modes and twa_modes() or ""
   if reply == "" then return end
-  local srv_map = reply:match('"map":"([^"]+)"') or "random"
-  local server = prefs_json(function(mode) return reply:find('"' .. mode .. '"') ~= nil end, srv_map)
+
+  local srv_mask = parse_hex_mask(reply:match('"mask":"([0-9a-fA-F]+)"'), ALL_MASK)
+  local server = prefs_json(function(mode) return reply:find('"' .. mode .. '"') ~= nil end, srv_mask)
+
+  -- Check if user just toggled any map checkbox inside the open submenu
+  local cur_mask, map_changed = read_submenu_mask()
+  if map_changed then
+    send_current_prefs()
+    return
+  end
+
   if twa_modes_sent then
     twa_modes_wait = twa_modes_wait - 1
     if twa_modes_sent ~= server and twa_modes_wait > 0 then return end
     twa_modes_sent, twa_modes_shown = nil, nil
   end
-  local wanted, n = prefs_json(function(mode) return ticked(boxes[mode]) end, twa_selected_map or srv_map)
+
+  local wanted, n = prefs_json(function(mode) return ticked(boxes[mode]) end, twa_selected_mask or srv_mask)
   if reply ~= twa_modes_shown or n == 0 then
     twa_modes_shown = reply
     show_prefs(boxes, reply)
@@ -322,7 +523,6 @@ local function layout_controls(body)
   local play_x = x_of("play_button")
   local x, y = play_x - TWA_PLAY_GAP - n * TWA_BOX_STEP, TWA_BOX_Y
   if x < TWA_TABS_END then x, y = math.max(x, 0), TWA_BOX_Y_LOW end
-  local first_x = x
   for _, mode in ipairs(MODES) do
     local box, visible = twa_boxes[mode[1]], n > 0 and allowed[mode[1]] or false
     box:SetVisible(visible)
@@ -333,10 +533,10 @@ local function layout_controls(body)
   end
   if twa_map_btn then
     twa_map_btn:SetVisible(true)
-    -- Place cleanly directly below the Play mode dropdown (`БОЙ ПРОТИВ ИГРОКОВ ▾`) — zero overlap with tabs or missions!
-    local map_x = play_x + 186
-    local map_y = 48
-    twa_map_btn:MoveTo(map_x, map_y)
+    twa_map_btn:MoveTo(play_x + 186, 48)
+  end
+  if twa_map_panel_open then
+    layout_map_submenu()
   end
 end
 
@@ -350,36 +550,68 @@ local function box_texts(body)
   end
 end
 
-local function poll_map_button_click()
-  if not twa_map_btn or twa_boxes_locked then return end
-  local st = twa_map_btn:CurrentState() or ""
-  if st == "down" then
-    twa_map_btn_was_down = true
-  elseif twa_map_btn_was_down then
-    twa_map_btn_was_down = false
-    if st == "hover" or st == "active" then
-      twa_cycle_map()
-    end
+-- Button Click Actions (debounced so ComponentLClickUp + fast state poller never double-fire!)
+local function can_fire_btn(key)
+  local now_t = os and os.clock and os.clock() or 0
+  local prev = twa_btn_last_fire[key] or 0
+  if now_t > 0 and (now_t - prev) < 0.25 then return false end
+  twa_btn_last_fire[key] = now_t
+  return true
+end
+
+local function handle_btn_action(name)
+  if twa_boxes_locked then return end
+  if name == "twa_map_btn" then
+    if not can_fire_btn(name) then return end
+    set_submenu_open(not twa_map_panel_open)
+    twa_log("map submenu toggled: " .. tostring(twa_map_panel_open))
+  elseif name == "twa_btn_all" then
+    if not can_fire_btn(name) then return end
+    twa_selected_mask = twa_enabled_mask or ALL_MASK
+    apply_mask_to_submenu_checks()
+    pcall(map_button)
+    send_current_prefs()
+    twa_log("map filter set: ALL (" .. fmt_hex_mask(twa_selected_mask) .. ")")
+  elseif name == "twa_btn_hidden" then
+    if not can_fire_btn(name) then return end
+    local hm = mask_and(HIDDEN_MASK, twa_enabled_mask or ALL_MASK)
+    if hm == 0 then hm = twa_enabled_mask or ALL_MASK end
+    twa_selected_mask = hm
+    apply_mask_to_submenu_checks()
+    pcall(map_button)
+    send_current_prefs()
+    twa_log("map filter set: HIDDEN (" .. fmt_hex_mask(twa_selected_mask) .. ")")
+  elseif name == "twa_btn_close" then
+    if not can_fire_btn(name) then return end
+    set_submenu_open(false)
+    twa_log("map submenu closed")
   end
 end
 
-function twa_cycle_map()
+local function poll_button_clicks()
   if twa_boxes_locked then return end
-  -- Debounce so event callback + state poller can never double-fire on one click
-  local now_t = os and os.clock and os.clock() or 0
-  if twa_last_map_click and now_t > 0 and (now_t - twa_last_map_click) < 0.25 then return end
-  twa_last_map_click = now_t
-  local maps = twa_server_maps or DEFAULT_MAPS
-  local cur = twa_selected_map or "random"
-  local idx = 1
-  for i, m in ipairs(maps) do
-    if m == cur then idx = i break end
+  local btns = {
+    {"twa_map_btn", twa_map_btn},
+    {"twa_btn_all", twa_btn_all},
+    {"twa_btn_hidden", twa_btn_hidden},
+    {"twa_btn_close", twa_btn_close},
+  }
+  for _, item in ipairs(btns) do
+    local name, btn = item[1], item[2]
+    if btn and btn:Visible() then
+      local st = btn:CurrentState() or ""
+      if st == "down" then
+        twa_btn_down[name] = true
+      elseif twa_btn_down[name] then
+        twa_btn_down[name] = false
+        if st == "hover" or st == "active" then
+          handle_btn_action(name)
+        end
+      end
+    else
+      twa_btn_down[name] = false
+    end
   end
-  idx = (idx % #maps) + 1
-  twa_selected_map = maps[idx]
-  pcall(map_button)
-  send_current_prefs()
-  twa_log("map switched to: " .. tostring(twa_selected_map))
 end
 
 function twa_on_component_click(context)
@@ -389,21 +621,23 @@ function twa_on_component_click(context)
     local ok, id = pcall(function() return UIComponent(context.component):Id() end)
     if ok then cname = id end
   end
-  if cname == "twa_map_btn" then
-    pcall(twa_cycle_map)
+  if cname == "twa_map_btn" or cname == "twa_btn_all" or cname == "twa_btn_hidden" or cname == "twa_btn_close" then
+    pcall(handle_btn_action, cname)
   end
 end
 
 local function tick()
-  -- Re-check language once play_button text is populated
   if twa_lang_ru == false then
     local ok, r = pcall(detect_ru)
-    if ok and r then twa_lang_ru = true end
+    if ok and r then twa_lang_ru = true twa_btn_texts = {} end
   end
   local body = m_root and twa_status() or ""
   local text, tooltip = queue_text(body)
   if not text then return end
-  twa_server_maps = parse_server_maps(body)
+  local en_hex = body:match('"enabled_mask":"([0-9a-fA-F]+)"')
+  if en_hex then
+    twa_enabled_mask = parse_hex_mask(en_hex, ALL_MASK)
+  end
   local l = label(text)
   l:SetStateText(text)
   l:SetTooltipText(tooltip)
@@ -443,15 +677,24 @@ end
 function twa_fast_tick()
   local ok, err = pcall(lock_controls)
   if not ok then twa_log("twa_fast_tick: " .. tostring(err)) end
-  ok, err = pcall(poll_map_button_click)
-  if not ok then twa_log("twa_fast_tick mapclick: " .. tostring(err)) end
+  ok, err = pcall(poll_button_clicks)
+  if not ok then twa_log("twa_fast_tick btn: " .. tostring(err)) end
+  if twa_map_panel_open then
+    local ok2, _, changed = pcall(read_submenu_mask)
+    if ok2 and changed then
+      pcall(send_current_prefs)
+    end
+  end
   ok, err = pcall(order_mode_rows)
   if not ok then twa_log("twa_fast_tick rows: " .. tostring(err)) end
 end
 
 twa_boxes_locked, twa_modes_shown = nil, nil
 twa_lang_ru = nil
-twa_map_btn_was_down = false
+twa_map_panel_open = false
+twa_btn_down = {}
+twa_btn_last_fire = {}
+twa_btn_texts = {}
 
 if not twa_click_registered then
   local handler = function(ctx) twa_on_component_click(ctx) end
@@ -475,5 +718,5 @@ if Timers and Timers.register_repeating then
     Timers.register_repeating("twa_timer_fast", 100)
     twa_timer_fast_on = true
   end
-  twa_log("twa_mod.lua v1.5 loaded, m_root " .. tostring(m_root))
+  twa_log("twa_mod.lua v1.6 loaded, m_root " .. tostring(m_root))
 end

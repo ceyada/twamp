@@ -982,7 +982,8 @@ async def main():
                 json={"token": tok1, "preferred_modes": ["annihilation"], "preferred_map": "mycale"},
             ) as r:
                 sap = await r.json()
-                assert r.status == 200 and sap["match_prefs"] == {"modes": ["annihilation"], "map": "mycale"}
+                mp_sap = sap["match_prefs"]
+                assert r.status == 200 and mp_sap["modes"] == ["annihilation"] and mp_sap["map"] == "mycale" and mp_sap["maps"] == ["mycale"] and mp_sap["mask"] == "0010"
 
             # 13f. In-game chat commands `/mode`, `/map`, `/maps`
             from server.plugin_manager import plugin_manager as pm13
@@ -993,7 +994,8 @@ async def main():
             assert r_map_set and "Оазис" in r_map_set
             r_mode_set = " ".join(await pm13.emit_chat_message(10001, "Alpha", "global", "/mode territory"))
             assert r_mode_set and "Территория" in r_mode_set
-            assert live_db.get_match_prefs(10001) == {"modes": ["territory"], "map": "oasis"}
+            p13 = live_db.get_match_prefs(10001)
+            assert p13["modes"] == ["territory"] and p13["maps"] == ["oasis"] and p13["mask"] == "0002"
 
             # 13g. Launcher Bulletproof Mod Isolation (`data/_twa_mod_cache/` + `cleanup_inactive_server_mods`)
             launcher_root = os.path.abspath(os.path.join(BASE_DIR, "..", "TWA_Launcher"))
@@ -1023,8 +1025,63 @@ async def main():
                 finally:
                     _shutil.rmtree(fake_game, ignore_errors=True)
 
-            print("[OK 13/13] 16 Battlefields × 2 Modes (32 Maps), Mode/Map Prefs, Chat Commands & Mod Cache Isolation")
-            print("\nALL 13 STANDALONE SERVER SELF-CHECKS PASSED!")
+            print("[OK 13/14] 16 Battlefields × 2 Modes (32 Maps), Mode/Map Prefs, Chat Commands & Mod Cache Isolation")
+
+            # ------------------------------------------------------------------
+            # 14. Multi-Map Bitmask Prefs (twa_mod.lua <=255B RPC), Multi-Map Chat Commands,
+            #     and Smart Multi-Player Intersection Matchmaking!
+            # ------------------------------------------------------------------
+            # 14a. Bitmask RPC (`mask="0006"` => oasis + changban) fits well inside 255B & starts with `{"modes"`
+            async with http.post(
+                f"{base}/v2/rpc/queue_modes?unwrap",
+                headers={"Authorization": f"Bearer {tok1}"},
+                json={"modes": ["territory", "annihilation"], "mask": "0006"},
+            ) as r:
+                raw_m14 = await r.text()
+                assert r.status == 200 and raw_m14.startswith('{"modes"') and len(raw_m14) < 120
+                doc_m14 = json.loads(raw_m14)
+                assert doc_m14["mask"] == "0006"
+            assert live_db.get_match_prefs(10001)["maps"] == ["oasis", "changban"]
+
+            # 14b. Multi-map chat commands: `/map оазис, везувий`, `/map +микале`, `/map -оазис`, `/map all`
+            await pm13.emit_chat_message(10001, "Alpha", "global", "/map оазис, везувий")
+            assert live_db.get_match_prefs(10001)["maps"] == ["oasis", "vesuvius"]
+            await pm13.emit_chat_message(10001, "Alpha", "global", "/map +микале")
+            assert live_db.get_match_prefs(10001)["maps"] == ["oasis", "vesuvius", "mycale"]
+            await pm13.emit_chat_message(10001, "Alpha", "global", "/map -оазис")
+            assert live_db.get_match_prefs(10001)["maps"] == ["vesuvius", "mycale"]
+            await pm13.emit_chat_message(10001, "Alpha", "global", "/map all")
+            assert live_db.get_match_prefs(10001)["all_maps"] is True
+
+            # 14c. Real multi-ticket intersection matchmaking!
+            from server.handlers.mm_party_handler import QueueTicket
+
+            mm_mgr.tickets.clear()
+            mm_mgr.user_ticket.clear()
+            mm_mgr.ready_matches_by_user.clear()
+            now_t = time.time() - 5.0
+            tA = QueueTicket("t_A", "pvp", ["10001"], "", 1, ["territory", "annihilation"], now_t, preferred_maps=["oasis", "changban"])
+            tB = QueueTicket("t_B", "pvp", ["10002"], "", 1, ["annihilation"], now_t, preferred_maps=["changban", "vesuvius"])
+            tC = QueueTicket("t_C", "pvp", ["99999"], "", 1, ["territory"], now_t + 4.5, preferred_maps=["rubicon"])
+            # Exact intersection checks:
+            assert mm_mgr._intersect_ticket_variants([tA, tB], has_ai_bots=True) == ["changban"]
+            assert mm_mgr._intersect_ticket_variants([tA, tC], has_ai_bots=True) == []
+            # Run matchmaker: A & B must pair together onto `changban`, while incompatible C stays queued!
+            for t_obj in (tA, tB, tC):
+                mm_mgr.tickets[t_obj.ticket_id] = t_obj
+                for u_id in t_obj.user_ids:
+                    mm_mgr.user_ticket[u_id] = t_obj.ticket_id
+            await mm_mgr._try_form_matches()
+            assert "10001" in mm_mgr.ready_matches_by_user and "10002" in mm_mgr.ready_matches_by_user
+            asgn_a = mm_mgr.ready_matches_by_user["10001"]
+            asgn_b = mm_mgr.ready_matches_by_user["10002"]
+            assert asgn_a.battle_id == asgn_b.battle_id and asgn_a.map_name == "changban"
+            assert "99999" not in mm_mgr.ready_matches_by_user and "t_C" in mm_mgr.tickets
+            mm_mgr.tickets.clear()
+            mm_mgr.user_ticket.clear()
+
+            print("[OK 14/14] Multi-Map Bitmask RPC, Multi-Map Chat Filter & Smart Multi-Player Intersection Matchmaking")
+            print("\nALL 14 STANDALONE SERVER SELF-CHECKS PASSED!")
     finally:
         await app["matchmaker"].stop()
         await voice.stop()

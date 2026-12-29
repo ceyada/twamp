@@ -226,9 +226,9 @@ class QueueTicket:
     user_ids: list[str]
     party_id: str
     tier: int
-    preferred_modes: list[str]  # ["territory", "annihilation"]
+    preferred_modes: list[str]  # subset of ["territory", "annihilation"]
     enqueued_at: float
-    preferred_map: str = "random"
+    preferred_maps: list[str] = field(default_factory=list)  # subset of 16 base map keys (empty = all)
     force_now: bool = False
     member_details: dict[str, dict[str, Any]] = field(default_factory=dict)  # uid -> pmd
 
@@ -324,49 +324,90 @@ class MatchmakingAndPartyManager:
             },
         )
 
+    def update_user_ticket_prefs(self, uid: str, preferred_modes: list[str], preferred_maps: list[str]):
+        tid = self.user_ticket.get(str(uid))
+        if tid and tid in self.tickets:
+            self.tickets[tid].preferred_modes = list(preferred_modes)
+            self.tickets[tid].preferred_maps = list(preferred_maps)
+
+    def _effective_variants_for_prefs(
+        self,
+        preferred_modes: list[str],
+        preferred_maps: list[str] | None,
+        has_ai_bots: bool = True,
+    ) -> list[str]:
+        """Returns every server-enabled concrete map variant (`*_territory` or classic) matching a filter."""
+        from server.maps_catalog import (
+            ALL_BASE_KEYS,
+            get_allowed_battle_modes,
+            get_enabled_maps_by_mode,
+        )
+
+        cfg = load_server_config()
+        allow_classic_ai = bool(cfg.get("classic_mode_with_ai", True))
+        server_modes = set(get_allowed_battle_modes())
+        territory_maps, classic_maps = get_enabled_maps_by_mode()
+        terr_set = set(territory_maps)
+        clas_set = set(classic_maps)
+
+        want_modes = [m for m in (preferred_modes or ["territory", "annihilation"]) if m in server_modes]
+        if not want_modes:
+            want_modes = list(server_modes) or ["territory"]
+        if has_ai_bots and not allow_classic_ai:
+            want_modes = ["territory"]
+
+        base_filter = list(preferred_maps) if preferred_maps else list(ALL_BASE_KEYS)
+        variants: list[str] = []
+        if "territory" in want_modes:
+            for b in base_filter:
+                tk = f"{b}_territory"
+                if tk in terr_set:
+                    variants.append(tk)
+        if "annihilation" in want_modes:
+            for b in base_filter:
+                if b in clas_set:
+                    variants.append(b)
+        return variants
+
+    def _intersect_ticket_variants(self, tickets: list[QueueTicket], has_ai_bots: bool = True) -> list[str]:
+        """Computes the exact intersection of acceptable `(mode, map)` variants across a group of tickets."""
+        if not tickets:
+            return []
+        common: set[str] | None = None
+        for t in tickets:
+            tv = set(self._effective_variants_for_prefs(t.preferred_modes, t.preferred_maps, has_ai_bots=has_ai_bots))
+            if not tv:
+                continue
+            common = tv if common is None else (common & tv)
+            if not common:
+                return []
+        return sorted(common) if common else []
+
     def _pick_battle_map(
         self,
         preferred_modes: list[str],
         preferred_map: str = "random",
         has_ai_bots: bool = True,
+        preferred_maps: list[str] | None = None,
     ) -> str:
         from server.maps_catalog import (
-            BATTLEFIELD_BY_KEY,
             get_enabled_maps_by_mode,
-            normalize_preferred_map,
+            normalize_preferred_maps,
         )
 
-        cfg = load_server_config()
-        allow_classic_ai = bool(cfg.get("classic_mode_with_ai", True))
+        if preferred_maps is not None:
+            norm_maps, _ = normalize_preferred_maps(raw_maps=preferred_maps)
+        else:
+            norm_maps, _ = normalize_preferred_maps(raw_single=preferred_map)
+
+        variants = self._effective_variants_for_prefs(preferred_modes, norm_maps, has_ai_bots=has_ai_bots)
+        if variants:
+            return random.choice(variants)
+
+        # Fallback if admin disabled all of a player's specific picks: honor preferred mode on any enabled map
         territory_maps, classic_maps = get_enabled_maps_by_mode()
-
-        want_terr = "territory" in preferred_modes
-        want_annih = "annihilation" in preferred_modes
-        if not want_terr and not want_annih:
-            want_terr, want_annih = True, True
-        if has_ai_bots and not allow_classic_ai:
-            want_terr, want_annih = True, False
-
-        pref_base = normalize_preferred_map(preferred_map)
-        if pref_base != "random" and pref_base in BATTLEFIELD_BY_KEY:
-            specific_candidates: list[str] = []
-            t_key = f"{pref_base}_territory"
-            c_key = pref_base
-            if want_terr and t_key in territory_maps:
-                specific_candidates.append(t_key)
-            if want_annih and c_key in classic_maps:
-                specific_candidates.append(c_key)
-            if specific_candidates:
-                return random.choice(specific_candidates)
-
-        candidates: list[str] = []
-        if want_terr:
-            candidates.extend(territory_maps)
-        if want_annih:
-            candidates.extend(classic_maps)
-        if not candidates:
-            candidates = territory_maps
-        return random.choice(candidates)
+        fallback = self._effective_variants_for_prefs(preferred_modes, None, has_ai_bots=has_ai_bots)
+        return random.choice(fallback or territory_maps or classic_maps)
 
     async def _matchmaker_loop(self):
         try:
@@ -385,44 +426,69 @@ class MatchmakingAndPartyManager:
         pvp_team_size = max(1, min(10, int(cfg.get("pvp_team_size", 10))))
         pve_team_size = max(1, min(10, int(cfg.get("pve_team_size", 10))))
 
-        # 1. PvE tickets: group compatible queued PvE tickets onto Team 0 after 3.0s (or instant if force_now)
-        pve_tickets = [t for t in list(self.tickets.values()) if t.mode == "pve"]
-        if pve_tickets:
-            oldest = min(t.enqueued_at for t in pve_tickets)
-            if any(t.force_now for t in pve_tickets) or (now - oldest >= 3.0):
-                batch: list[QueueTicket] = []
-                count_t0 = 0
-                for t in pve_tickets:
-                    if count_t0 + len(t.user_ids) <= pve_team_size:
-                        batch.append(t)
-                        count_t0 += len(t.user_ids)
-                if batch:
-                    await self._launch_match_from_tickets("pve", batch, [], pve_team_size)
+        # 1. PvE tickets: greedily group COMPATIBLE tickets (non-empty mode & map intersection!)
+        pve_tickets = sorted((t for t in list(self.tickets.values()) if t.mode == "pve"), key=lambda x: x.enqueued_at)
+        used_pve: set[str] = set()
+        for seed in pve_tickets:
+            if seed.ticket_id in used_pve:
+                continue
+            if not (seed.force_now or (now - seed.enqueued_at >= 3.0)):
+                continue
+            batch = [seed]
+            count_t0 = len(seed.user_ids)
+            for cand in pve_tickets:
+                if cand.ticket_id == seed.ticket_id or cand.ticket_id in used_pve:
+                    continue
+                if count_t0 + len(cand.user_ids) > pve_team_size:
+                    continue
+                if self._intersect_ticket_variants(batch + [cand], has_ai_bots=True):
+                    batch.append(cand)
+                    count_t0 += len(cand.user_ids)
+            for b in batch:
+                used_pve.add(b.ticket_id)
+            await self._launch_match_from_tickets("pve", batch, [], pve_team_size)
 
-        # 2. PvP tickets:
-        pvp_tickets = [t for t in list(self.tickets.values()) if t.mode == "pvp"]
-        if pvp_tickets:
-            oldest = min(t.enqueued_at for t in pvp_tickets)
-            force_any = any(t.force_now for t in pvp_tickets)
-            # If 2+ tickets are waiting, pair them across Team 0 vs Team 1 after 2.5s!
-            # If 1 ticket is waiting alone, wait `pvp_timeout` seconds so friends have time to click Play!
-            ready_to_pop = force_any or (len(pvp_tickets) >= 2 and (now - oldest >= 2.5)) or (now - oldest >= pvp_timeout)
-            if ready_to_pop:
-                team0_tickets: list[QueueTicket] = []
-                team1_tickets: list[QueueTicket] = []
-                c0, c1 = 0, 0
-                for t in sorted(pvp_tickets, key=lambda x: x.enqueued_at):
-                    if c0 <= c1 and c0 + len(t.user_ids) <= pvp_team_size:
-                        team0_tickets.append(t)
-                        c0 += len(t.user_ids)
-                    elif c1 + len(t.user_ids) <= pvp_team_size:
-                        team1_tickets.append(t)
-                        c1 += len(t.user_ids)
-                    elif c0 + len(t.user_ids) <= pvp_team_size:
-                        team0_tickets.append(t)
-                        c0 += len(t.user_ids)
-                if team0_tickets or team1_tickets:
-                    await self._launch_match_from_tickets("pvp", team0_tickets, team1_tickets, pvp_team_size)
+        # 2. PvP tickets: pair COMPATIBLE tickets (matching mode + map checkbox filters!)
+        pvp_tickets = sorted((t for t in list(self.tickets.values()) if t.mode == "pvp"), key=lambda x: x.enqueued_at)
+        used_pvp: set[str] = set()
+        for seed in pvp_tickets:
+            if seed.ticket_id in used_pvp:
+                continue
+            group = [seed]
+            total_humans = len(seed.user_ids)
+            for cand in pvp_tickets:
+                if cand.ticket_id == seed.ticket_id or cand.ticket_id in used_pvp:
+                    continue
+                if total_humans + len(cand.user_ids) > pvp_team_size * 2:
+                    continue
+                will_have_bots = (total_humans + len(cand.user_ids)) < pvp_team_size * 2
+                if self._intersect_ticket_variants(group + [cand], has_ai_bots=will_have_bots):
+                    group.append(cand)
+                    total_humans += len(cand.user_ids)
+
+            oldest = min(t.enqueued_at for t in group)
+            force_any = any(t.force_now for t in group)
+            ready_to_pop = force_any or (len(group) >= 2 and (now - oldest >= 2.5)) or (now - oldest >= pvp_timeout)
+            if not ready_to_pop:
+                continue
+
+            team0_tickets: list[QueueTicket] = []
+            team1_tickets: list[QueueTicket] = []
+            c0, c1 = 0, 0
+            for t in group:
+                if c0 <= c1 and c0 + len(t.user_ids) <= pvp_team_size:
+                    team0_tickets.append(t)
+                    c0 += len(t.user_ids)
+                elif c1 + len(t.user_ids) <= pvp_team_size:
+                    team1_tickets.append(t)
+                    c1 += len(t.user_ids)
+                elif c0 + len(t.user_ids) <= pvp_team_size:
+                    team0_tickets.append(t)
+                    c0 += len(t.user_ids)
+            for t in team0_tickets + team1_tickets:
+                used_pvp.add(t.ticket_id)
+            if team0_tickets or team1_tickets:
+                await self._launch_match_from_tickets("pvp", team0_tickets, team1_tickets, pvp_team_size)
 
     async def _launch_match_from_tickets(
         self,
@@ -438,15 +504,15 @@ class MatchmakingAndPartyManager:
                 self.user_ticket.pop(uid, None)
 
         avg_tier = max(1, round(sum(t.tier for t in all_tickets) / max(1, len(all_tickets))))
-        pref_modes = all_tickets[0].preferred_modes if all_tickets else ["territory", "annihilation"]
-        pref_map = "random"
-        for t in all_tickets:
-            if t.preferred_map and t.preferred_map != "random":
-                pref_map = t.preferred_map
-                break
         total_humans = sum(len(t.user_ids) for t in all_tickets)
         has_ai_bots = (mode == "pve") or (total_humans < team_size * 2)
-        map_name = self._pick_battle_map(pref_modes, preferred_map=pref_map, has_ai_bots=has_ai_bots)
+        common_variants = self._intersect_ticket_variants(all_tickets, has_ai_bots=has_ai_bots)
+        if common_variants:
+            map_name = random.choice(common_variants)
+        else:
+            pref_modes = all_tickets[0].preferred_modes if all_tickets else ["territory", "annihilation"]
+            pref_maps = all_tickets[0].preferred_maps if all_tickets else None
+            map_name = self._pick_battle_map(pref_modes, preferred_maps=pref_maps, has_ai_bots=has_ai_bots)
 
         participants_for_relay: list[dict[str, Any]] = []
         team0_players: list[dict[str, Any]] = []
@@ -815,7 +881,7 @@ async def handle_matchmake(request: web.Request) -> web.Response:
 
     prefs = db.get_match_prefs(int(uid))
     preferred_modes = prefs["modes"]
-    preferred_map = prefs["map"]
+    preferred_maps = prefs["maps"]
     squad = db.get_commander_squad_summary(int(uid))
     tier = int(squad["max_tier"])
 
@@ -841,7 +907,7 @@ async def handle_matchmake(request: web.Request) -> web.Response:
         party_id=pid if party else "",
         tier=tier,
         preferred_modes=preferred_modes,
-        preferred_map=preferred_map,
+        preferred_maps=preferred_maps,
         enqueued_at=time.time(),
         member_details=member_details,
     )

@@ -1,5 +1,31 @@
 # Что нового / Changelog
 
+## v1.6.0 — Внутриигровое подменю выбора карт с галочками, умный серверный матчмейкер по пересечению фильтров и полная синхронизация лаунчера
+
+### Что нового (RU)
+- **Полноценное внутриигровое подменю фильтра карт с галочками (`twa_mod.lua` v1.6):**
+  - Прямо рядом с кнопкой **«ИГРАТЬ»** кнопка **`[ КАРТЫ: ВСЕ (16) ▼ ]`** открывает нативную тёмную панель-подменю Total War: Arena с **16 чекбоксами всех полей боя** (в 2 колонки) и кнопками быстрого выбора **`[ ВСЕ (16) ]`**, **`[ НОВЫЕ (4) ]`** (Оазис, Чанбань, Везувий, Микале) и **`[ ГОТОВО ]`**.
+  - Рядом с «ИГРАТЬ» — живые чекбоксы режимов **`[✓] Территория`** и **`[✓] Классика`**. Всё работает на русском и английском языках автоматически.
+  - Компактная 16-битная маска карт (`"mask":"ffff"`, всего ~54 байта в RPC `/v2/rpc/queue_modes?unwrap`) мгновенно синхронизируется с сервером и учитывает отключённые админом карты (`enabled_mask`).
+- **Умный серверный матчмейкер по пересечению фильтров (`server/handlers/mm_party_handler.py`):**
+  - Каждый тикет в PvP и PvE очереди хранит выбранные игроком множества **режимов** и **карт** (`preferred_maps_json` в SQLite `profiles` с безопасной авто-миграцией).
+  - При сборе боя сервер вычисляет **точное пересечение** режимов и карт между игроками в очереди: совместимые игроки автоматически попадают в один бой на общую карту/режим, а несовместимые фильтры никогда не кидают игрока на снятую карту или нежелательный режим!
+  - Изменение галочек прямо во время поиска обновляет активный тикет на лету.
+- **Лаунчер и установщик (`TWA_Launcher.exe` / `TWA_Installer.exe`):**
+  - Патчер клиента сразу устанавливает полный комплект (`game.dll` + `online_platform_netease.Release.dll` с фиксом Классики и войс-чатом + `twa_mod.dll` + `twa_mod.lua` v1.6 + `twa_loc_ru.pack`), а при каждом запуске автообновляет `twa_mod.lua`.
+  - В интерфейсе лаунчера также добавлены галочки **`Территория` / `Классика`** и всплывающее окно мульти-выбора карт с галочками (RU/EN, 242 ключа).
+- **Расширенные команды чата (`/map`):** поддержка списков и инкрементальных правок (`/map оазис, чанбань`, `/map +везувий`, `/map -рубикон`, `/map all`).
+- **Автотесты:** расширены до **14/14 PASS** (включая живую проверку пересечения фильтров нескольких игроков в PvP и живой тест кликов по подменю в `Arena.exe`).
+
+### What's New (EN)
+- **Native In-Game 16-Map Checkbox Submenu (`twa_mod.lua` v1.6):** Clicking `[ MAPS: ALL (16) ▼ ]` next to PLAY opens a native dark Total War panel with 16 map checkboxes (`All (16)`, `New (4)`, `Done`) paired with live `Territory` / `Classic` checkboxes, synced via a compact 4-hex bitmask (`"mask":"ffff"`).
+- **Smart Multi-Player Intersection Matchmaking (`mm_party_handler.py`):** Server computes exact `(modes ∩ maps)` intersections across queued PvP & PvE tickets so compatible players match together on shared maps/modes while incompatible filters never force unwanted maps/modes; respects Admin v2 `disabled_maps` & `allowed_modes`.
+- **Launcher Multi-Map Checkboxes & Auto-Fresh Client Patch (`TWA_Launcher.exe`):** Matching mode checkboxes + 16-map filter dialog (RU/EN, 242 keys) and automatic `twa_mod.lua` sync on launch.
+- **Multi-Map Chat Commands:** `/map oasis, changban`, `/map +vesuvius`, `/map -rubicon`, `/map all`.
+- **Self-checks:** expanded to **14/14 PASS** + live `Arena.exe` visual & click verification.
+
+---
+
 ## v1.5.0 — Выбор режима и карты в игре/лаунчере, 4 скрытые карты (всего 32 варианта), Классика с ботами и полная изоляция модов
 
 ### Что нового (RU)

@@ -166,12 +166,25 @@ class TWALauncherApp:
         self.current_page: str = "servers"
         self.game_dir_var = tk.StringVar(value=self.cfg.get("game_dir", ""))
 
-        # Battle mode & map preferences (synced live with server & in-game Lua bar!)
-        self.pref_mode_key: str = str(self.cfg.get("preferred_mode_preset") or "both")
-        if self.pref_mode_key not in ("both", "territory", "classic"):
-            self.pref_mode_key = "both"
-        self.pref_map_key: str = str(self.cfg.get("preferred_map") or "random")
-        self._map_choices_keys: list[str] = ["random"] + [m["key"] for m in DEFAULT_BATTLE_MAPS]
+        # Battle mode & multi-map filter preferences (synced live with server & in-game Lua submenu!)
+        saved_modes = self.cfg.get("preferred_modes")
+        if isinstance(saved_modes, list):
+            clean_modes = [m for m in saved_modes if m in ("territory", "annihilation")]
+        else:
+            legacy_mp = str(self.cfg.get("preferred_mode_preset") or "both")
+            clean_modes = ["territory"] if legacy_mp == "territory" else (["annihilation"] if legacy_mp == "classic" else ["territory", "annihilation"])
+        if not clean_modes:
+            clean_modes = ["territory", "annihilation"]
+        self.pref_terr_var = tk.BooleanVar(value="territory" in clean_modes)
+        self.pref_clas_var = tk.BooleanVar(value="annihilation" in clean_modes)
+
+        all_def_keys = [m["key"] for m in DEFAULT_BATTLE_MAPS]
+        saved_maps = self.cfg.get("preferred_maps")
+        if isinstance(saved_maps, list) and saved_maps:
+            self.pref_maps_selected: list[str] = [k for k in saved_maps if k in all_def_keys] or list(all_def_keys)
+        else:
+            legacy_m = str(self.cfg.get("preferred_map") or "random")
+            self.pref_maps_selected = [legacy_m] if legacy_m in all_def_keys else list(all_def_keys)
 
         # Safe periodic auto-refresh & beacon state
         self._auto_timer_id: str | None = None
@@ -435,23 +448,28 @@ class TWALauncherApp:
         prefs_row.pack(fill="x")
         self.pref_mode_lbl = tk.Label(prefs_row, font=("Segoe UI", 9, "bold"), bg=BG_PANEL, fg=TEXT_MAIN)
         self.pref_mode_lbl.pack(side="left", padx=(0, 6))
-        self.pref_mode_var = tk.StringVar()
-        self.pref_mode_combo = ttk.Combobox(
-            prefs_row, textvariable=self.pref_mode_var, state="readonly",
-            width=32, font=("Segoe UI", 9, "bold"), style="TWA.TCombobox"
+        self.chk_pref_terr = tk.Checkbutton(
+            prefs_row, variable=self.pref_terr_var, command=lambda: self._on_mode_chk_toggled("territory"),
+            bg=BG_PANEL, fg=GOLD_LIGHT, selectcolor=BG_INPUT, activebackground=BG_PANEL, activeforeground=GOLD_LIGHT,
+            font=("Segoe UI", 9, "bold"), cursor="hand2", bd=0, highlightthickness=0
         )
-        self.pref_mode_combo.pack(side="left", padx=(0, 18))
-        self.pref_mode_combo.bind("<<ComboboxSelected>>", self._on_match_prefs_changed)
+        self.chk_pref_terr.pack(side="left", padx=(0, 10))
+        self.chk_pref_clas = tk.Checkbutton(
+            prefs_row, variable=self.pref_clas_var, command=lambda: self._on_mode_chk_toggled("annihilation"),
+            bg=BG_PANEL, fg=GOLD_LIGHT, selectcolor=BG_INPUT, activebackground=BG_PANEL, activeforeground=GOLD_LIGHT,
+            font=("Segoe UI", 9, "bold"), cursor="hand2", bd=0, highlightthickness=0
+        )
+        self.chk_pref_clas.pack(side="left", padx=(0, 18))
 
         self.pref_map_lbl = tk.Label(prefs_row, font=("Segoe UI", 9, "bold"), bg=BG_PANEL, fg=TEXT_MAIN)
         self.pref_map_lbl.pack(side="left", padx=(0, 6))
-        self.pref_map_var = tk.StringVar()
-        self.pref_map_combo = ttk.Combobox(
-            prefs_row, textvariable=self.pref_map_var, state="readonly",
-            width=26, font=("Segoe UI", 9, "bold"), style="TWA.TCombobox"
+        self.btn_pref_maps = tk.Button(
+            prefs_row, command=self._open_map_filter_dialog,
+            bg=BG_CARD, fg=GOLD_LIGHT, activebackground=BG_HOVER, activeforeground="#fff",
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=3, cursor="hand2",
+            highlightbackground=BORDER, highlightthickness=1
         )
-        self.pref_map_combo.pack(side="left")
-        self.pref_map_combo.bind("<<ComboboxSelected>>", self._on_match_prefs_changed)
+        self.btn_pref_maps.pack(side="left")
 
         # Server Table (includes Access lock column!)
         tbl_wrap = tk.Frame(parent, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
@@ -1237,57 +1255,144 @@ class TWALauncherApp:
         self._refresh_match_prefs_widgets()
 
     def _current_mode_list(self) -> list[str]:
-        for pk, mlist, _ in MODE_PRESETS:
-            if pk == self.pref_mode_key:
-                return list(mlist)
-        return ["territory", "annihilation"]
+        out: list[str] = []
+        if self.pref_terr_var.get():
+            out.append("territory")
+        if self.pref_clas_var.get():
+            out.append("annihilation")
+        return out or ["territory", "annihilation"]
 
-    def _refresh_match_prefs_widgets(self):
-        mode_labels = [self._t(i18n_k) for _, _, i18n_k in MODE_PRESETS]
-        self.pref_mode_combo["values"] = mode_labels
-        sel_m_idx = next((i for i, (pk, _, _) in enumerate(MODE_PRESETS) if pk == self.pref_mode_key), 0)
-        self.pref_mode_var.set(mode_labels[sel_m_idx])
-
+    def _active_server_maps_meta(self) -> list[dict]:
         srv = self._get_selected_server()
         meta = self.server_meta_cache.get(f"{srv['ip']}:{srv['port']}") if srv else None
         srv_maps = (meta or {}).get("maps")
-        maps_src = srv_maps if (isinstance(srv_maps, list) and srv_maps) else DEFAULT_BATTLE_MAPS
+        return srv_maps if (isinstance(srv_maps, list) and srv_maps) else DEFAULT_BATTLE_MAPS
 
-        keys = ["random"]
-        labels = [self._t("pref_map_random", cnt=len(maps_src))]
-        for m in maps_src:
+    def _refresh_match_prefs_widgets(self):
+        self.chk_pref_terr.config(text=self._t("pref_chk_territory"))
+        self.chk_pref_clas.config(text=self._t("pref_chk_classic"))
+        maps_src = self._active_server_maps_meta()
+        avail_keys = [str(m.get("key") or "") for m in maps_src if m.get("key")]
+        sel = [k for k in self.pref_maps_selected if k in avail_keys]
+        if not sel:
+            sel = list(avail_keys)
+            self.pref_maps_selected = list(avail_keys)
+
+        if len(sel) >= len(avail_keys):
+            btn_txt = self._t("pref_map_random", cnt=len(avail_keys))
+        elif len(sel) == 1:
+            m_info = next((m for m in maps_src if m.get("key") == sel[0]), None)
+            disp = str((m_info.get("name_ru") if self.lang == "ru" else m_info.get("name_en")) if m_info else sel[0])
+            btn_txt = f"{disp} ▾"
+        else:
+            btn_txt = self._t("pref_map_count", sel=len(sel), tot=len(avail_keys))
+        self.btn_pref_maps.config(text=btn_txt)
+
+    def _on_mode_chk_toggled(self, changed: str):
+        if not self.pref_terr_var.get() and not self.pref_clas_var.get():
+            # Keep at least one mode checked
+            if changed == "territory":
+                self.pref_terr_var.set(True)
+            else:
+                self.pref_clas_var.set(True)
+            return
+        self._persist_and_push_match_prefs()
+
+    def _open_map_filter_dialog(self):
+        maps_src = self._active_server_maps_meta()
+        dlg = tk.Toplevel(self.root)
+        dlg.title(self._t("pref_map_dlg_title"))
+        dlg.configure(bg=BG_PANEL)
+        dlg.transient(self.root)
+        dlg.grab_set()
+        dlg.resizable(False, False)
+        apply_dark_titlebar(dlg)
+
+        wrap = tk.Frame(dlg, bg=BG_PANEL)
+        wrap.pack(fill="both", expand=True, padx=18, pady=14)
+        tk.Label(wrap, text=self._t("pref_map_dlg_title"), font=("Segoe UI", 12, "bold"), bg=BG_PANEL, fg=GOLD_LIGHT).pack(anchor="w")
+        tk.Label(wrap, text=self._t("pref_map_dlg_sub"), font=("Segoe UI", 9), bg=BG_PANEL, fg=TEXT_MUTED, wraplength=460, justify="left").pack(anchor="w", pady=(2, 10))
+
+        cur_set = set(self.pref_maps_selected)
+        vars_by_key: dict[str, tk.BooleanVar] = {}
+        grid = tk.Frame(wrap, bg=BG_DARK, highlightbackground=BORDER, highlightthickness=1)
+        grid.pack(fill="x", pady=(0, 10))
+
+        for idx, m in enumerate(maps_src):
             mk = str(m.get("key") or "")
             if not mk:
                 continue
             disp = str(m.get("name_ru") if self.lang == "ru" else m.get("name_en")) or mk
             if m.get("hidden_unlock"):
                 disp = f"★ {disp}"
-            keys.append(mk)
-            labels.append(disp)
+            v = tk.BooleanVar(value=(mk in cur_set))
+            vars_by_key[mk] = v
+            cb = tk.Checkbutton(
+                grid, text=disp, variable=v,
+                bg=BG_DARK, fg=(GOLD_LIGHT if m.get("hidden_unlock") else TEXT_MAIN),
+                selectcolor=BG_INPUT, activebackground=BG_DARK, activeforeground="#fff",
+                font=("Segoe UI", 10, "bold" if m.get("hidden_unlock") else "normal"),
+                anchor="w", cursor="hand2", padx=10, pady=4, bd=0, highlightthickness=0
+            )
+            cb.grid(row=idx // 2, column=idx % 2, sticky="w", padx=6, pady=2)
 
-        self._map_choices_keys = keys
-        self.pref_map_combo["values"] = labels
-        if self.pref_map_key in keys:
-            self.pref_map_var.set(labels[keys.index(self.pref_map_key)])
-        else:
-            self.pref_map_key = "random"
-            self.pref_map_var.set(labels[0])
+        def _sel_all():
+            for v in vars_by_key.values():
+                v.set(True)
 
-    def _on_match_prefs_changed(self, _event=None):
-        m_idx = self.pref_mode_combo.current()
-        if 0 <= m_idx < len(MODE_PRESETS):
-            self.pref_mode_key = MODE_PRESETS[m_idx][0]
-        map_idx = self.pref_map_combo.current()
-        if 0 <= map_idx < len(self._map_choices_keys):
-            self.pref_map_key = self._map_choices_keys[map_idx]
+        def _sel_hidden():
+            hidden_keys = {m["key"] for m in maps_src if m.get("hidden_unlock")}
+            for k, v in vars_by_key.items():
+                v.set(k in hidden_keys)
 
-        self.cfg["preferred_mode_preset"] = self.pref_mode_key
-        self.cfg["preferred_map"] = self.pref_map_key
+        def _apply():
+            chosen = [k for k, v in vars_by_key.items() if v.get()]
+            if not chosen:
+                messagebox.showwarning(self._t("pref_map_dlg_title"), self._t("pref_need_one_map"), parent=dlg)
+                return
+            self.pref_maps_selected = chosen
+            dlg.destroy()
+            self._persist_and_push_match_prefs()
+
+        btn_row = tk.Frame(wrap, bg=BG_PANEL)
+        btn_row.pack(fill="x", pady=(4, 0))
+        tk.Button(
+            btn_row, text=self._t("pref_btn_all", cnt=len(maps_src)), command=_sel_all,
+            bg=BG_CARD, fg=TEXT_MAIN, activebackground=BG_HOVER, activeforeground="#fff",
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=6, cursor="hand2"
+        ).pack(side="left", padx=(0, 6))
+        tk.Button(
+            btn_row, text=self._t("pref_btn_hidden"), command=_sel_hidden,
+            bg="#262011", fg=GOLD_LIGHT, activebackground="#3b3118", activeforeground="#fff",
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=6, cursor="hand2"
+        ).pack(side="left")
+
+        tk.Button(
+            btn_row, text=self._t("pref_btn_save"), command=_apply,
+            bg=GOLD, fg="#12100a", activebackground=GOLD_LIGHT, activeforeground="#000",
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=18, pady=6, cursor="hand2"
+        ).pack(side="right")
+        tk.Button(
+            btn_row, text=self._t("pref_btn_cancel"), command=dlg.destroy,
+            bg=BG_CARD, fg=TEXT_MUTED, activebackground=BG_HOVER, activeforeground="#fff",
+            relief="flat", font=("Segoe UI", 9), padx=12, pady=6, cursor="hand2"
+        ).pack(side="right", padx=(0, 6))
+
+    def _persist_and_push_match_prefs(self):
+        modes_payload = self._current_mode_list()
+        maps_payload = list(self.pref_maps_selected)
+        self.cfg["preferred_modes"] = modes_payload
+        self.cfg["preferred_maps"] = maps_payload
         save_launcher_config(self.cfg)
+        self._refresh_match_prefs_widgets()
 
+        mode_str = " + ".join(
+            self._t("pref_chk_territory") if m == "territory" else self._t("pref_chk_classic")
+            for m in modes_payload
+        )
         if not self._is_launching:
             self.status_bar.config(
-                text=self._t("pref_saved_status", mode=self.pref_mode_var.get(), map=self.pref_map_var.get()),
+                text=self._t("pref_saved_status", mode=mode_str, map=self.btn_pref_maps.cget("text").rstrip(" ▾")),
                 fg=GOLD_LIGHT,
             )
 
@@ -1299,15 +1404,13 @@ class TWALauncherApp:
         sess = self.sessions.get(skey)
         if not sess or not sess.get("token"):
             return
-        modes_payload = self._current_mode_list()
-        map_payload = self.pref_map_key
         pw_hdrs = self._pw_headers(skey)
 
         def _push():
             http_json(
                 f"http://{skey}/api/player/match_prefs",
                 method="POST",
-                payload={"token": sess["token"], "modes": modes_payload, "map": map_payload},
+                payload={"token": sess["token"], "modes": modes_payload, "maps": maps_payload},
                 headers={"X-Session-Token": sess["token"], **pw_hdrs},
                 timeout=3.0,
             )
@@ -1759,7 +1862,7 @@ class TWALauncherApp:
                     payload={
                         "token": sess["token"],
                         "preferred_modes": self._current_mode_list(),
-                        "preferred_map": self.pref_map_key,
+                        "preferred_maps": list(self.pref_maps_selected),
                     },
                     headers=pw_hdrs,
                     timeout=4.0,

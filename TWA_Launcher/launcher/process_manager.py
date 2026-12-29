@@ -126,9 +126,14 @@ def sync_server_mods(
     clua = manifest.get("client_lua") or {}
     lua_path = os.path.join(game_dir, "twa_mod.lua")
     lua_bak = os.path.join(game_dir, "twa_mod.lua.default")
+    from launcher.paths import get_patch_dir
+
+    bundled_lua = os.path.join(get_patch_dir(), "twa_mod.lua")
     if isinstance(clua, dict) and clua.get("enabled") and clua.get("sha256"):
         try:
-            if os.path.isfile(lua_path) and not os.path.isfile(lua_bak):
+            if os.path.isfile(bundled_lua):
+                shutil.copy2(bundled_lua, lua_bak)
+            elif os.path.isfile(lua_path) and not os.path.isfile(lua_bak):
                 shutil.copy2(lua_path, lua_bak)
             cur_sha = _file_sha256(lua_path).lower() if os.path.isfile(lua_path) else ""
             if cur_sha != str(clua["sha256"]).lower():
@@ -140,6 +145,12 @@ def sync_server_mods(
                 if hashlib.sha256(lua_bytes).hexdigest().lower() == str(clua["sha256"]).lower():
                     with open(lua_path, "wb") as lf:
                         lf.write(lua_bytes)
+        except Exception:
+            pass
+    elif os.path.isfile(bundled_lua):
+        try:
+            if not os.path.isfile(lua_path) or _file_sha256(lua_path) != _file_sha256(bundled_lua):
+                shutil.copy2(bundled_lua, lua_path)
         except Exception:
             pass
     elif os.path.isfile(lua_bak):

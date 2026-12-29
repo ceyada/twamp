@@ -14,6 +14,7 @@ A fully open-source, cross-platform dedicated server platform and multiplayer la
 
 > Full release history: **[CHANGELOG.md](CHANGELOG.md)**
 
+- **`v1.6.0`** — **Native in-game 16-map checkbox filter submenu** next to PLAY (`All (16)` / `New (4)` / any subset), **smart multi-player intersection matchmaking** (`modes ∩ maps`), and matching multi-map checkbox filter in `TWA_Launcher.exe` (**14/14** self-checks).
 - **`v1.5.0`** — **In-game, Launcher & Chat (`/mode`, `/map`, `/maps`) Battle Mode & Map Selector**, unlocked **4 hidden maps** (**Oasis, Changban, Vesuvius, Mycale** — **16 battlefields × 2 modes = 32 presets**), **Classic 1-life mode now works with AI bots** (runtime fix for `game.dll+0x4254df`), plus **bulletproof per-server mod isolation** via `data/_twa_mod_cache/` (**13/13** self-checks).
 - **`v1.4.0`** — Moved battle results from RAM to disk-backed SQLite (`battle_results`), added live-configurable `RotatingFileHandler` for `server.log`, scheduled retention auto-cleanup, and Storage & Maintenance controls (+ `VACUUM`) in `/admin2 -> System & Backups` (**12/12** self-checks).
 - **`v1.3.1`** — Seamless mid-battle `CAReconn01` TCP reconnect (`35s` grace window, 1 MiB TX replay buffer, exact `server_rx`, half-open socket handoff) + Admin v2 SQLite integer overflow clamp.
