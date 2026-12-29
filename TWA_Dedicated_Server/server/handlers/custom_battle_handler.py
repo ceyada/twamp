@@ -66,26 +66,9 @@ def _normalize_privacy(val: Any, default: str = "private") -> str:
 
 
 def _playable_maps_list() -> list[str]:
-    # Complete official MP Territory maps (`wad.pack/db/battles_tables`, `col[8] == 1`)
-    # with full minimap, loading screen, and Territory respawn zones.
-    official_territory = [
-        "rubicon_territory",
-        "salernum_territory",
-        "alps_territory",
-        "thermopylae_territory",
-        "marathon_territory",
-        "teutoburg_forest_territory",
-        "capitoline_hill_territory",
-        "capua_territory",
-        "gergovia_territory",
-        "germania_territory",
-        "hadrians_wall_territory",
-        "passage_of_augustus_territory",
-    ]
-    raw_maps = get_catalog_meta().get("maps", official_territory)
-    avail = {m["key"] if isinstance(m, dict) else str(m) for m in raw_maps}
-    valid = [m for m in official_territory if m in avail]
-    return valid or official_territory
+    from server.maps_catalog import get_enabled_playable_maps
+
+    return get_enabled_playable_maps()
 
 
 @dataclass
@@ -539,7 +522,8 @@ async def _launch_custom_lobby_battle(
         has_ai_bots = True
 
     launch_map = lobby.map_name
-    if has_ai_bots and not launch_map.endswith("_territory"):
+    cfg = load_server_config()
+    if has_ai_bots and not bool(cfg.get("classic_mode_with_ai", True)) and not launch_map.endswith("_territory"):
         cand = f"{launch_map}_territory"
         launch_map = cand if cand in _playable_maps_list() else "salernum_territory"
 

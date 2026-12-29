@@ -1,5 +1,37 @@
 # Что нового / Changelog
 
+## v1.5.0 — Выбор режима и карты в игре/лаунчере, 4 скрытые карты (всего 32 варианта), Классика с ботами и полная изоляция модов
+
+### Что нового (RU)
+- **Разблокированы 4 скрытые карты + все 16 полей боя в 2 режимах (`32` варианта!):**
+  - В открытую ротацию (матчмейкинг, Приватные лобби и `/admin2`) добавлены 4 ранее скрытых, но физически полностью готовых карты из клиента: **Оазис (`oasis`)**, **Чанбань (`changban`)**, **Везувий (`vesuvius`)** и **Микале (`mycale`)** — все 4 проверены в живых боях!
+  - Все 16 полей боя теперь доступны в **обоих режимах**: **Территория** (респавн и захват точек) и **Классика** (1 жизнь, захват вражеской базы).
+- **Классический режим (1 жизнь) теперь работает и с ИИ-ботами (`online_platform_netease.Release.dll`):**
+  - Исправлен баг движка CA build `35732` (`game.dll+0x4254df` — разыменование NULL-указателя зоны респавна ИИ на классических картах) с помощью безопасного 6-байтного runtime-фикса в памяти (без изменения хэша `game.dll` на диске).
+  - Добавлена автозагрузка `twa_mod.dll` из `online_platform_netease.Release.dll`, благодаря чему внутриигровая панель выбора режима и карты работает автоматически у всех игроков.
+- **Выбор режима боя и конкретной карты сразу в 4 местах:**
+  - **Прямо в ангаре игры** (`twa_mod.lua` v1.5): чекбоксы **`Территория`** / **`Классика`**, нативная кнопка **`[ КАРТА: Случайная / Оазис / Чанбань / Везувий / Микале / ... ]`** (клик переключает карту и сразу сохраняет на сервер) и счётчик онлайна/очереди — всё автопереводится на RU/EN!
+  - **В лаунчере (`TWA_Launcher.exe`)**: компактные выпадающие списки **Режим боя** и **Карта** (RU/EN) с мгновенной синхронизацией через `/api/player/match_prefs` и `/api/server/set_active_player`.
+  - **В игровом чате (`server/plugins/chat_commands.py`)**: живые команды `/mode territory|classic|all`, `/map <название|random>` (понимает русские и английские названия) и `/maps`.
+  - **В Приватном лобби (`Custom Battles`)**: все 32 варианта карт (16 Территория + 16 Классика) доступны напрямую в стандартном меню выбора карты.
+- **Железобетонная изоляция модов между серверами (`TWA_Launcher`):**
+  - Скачанные серверные `.pack`-моды теперь кэшируются в изолированной папке `data/_twa_mod_cache/<server_slug>/`, а перед каждым запуском в `data/` подкладываются (hardlink/copy) **только** моды текущего сервера (чужие `srvmod_*.pack` убираются из `data/`).
+  - Гарантирована 100% изоляция даже для `movie`-паков (`type=4`), которые движок подхватывает автоматически — моды сервера А никогда не попадут на сервер Б!
+- **Автотесты:** расширены до **13/13 PASS** + живая проверка всех 4 скрытых карт, классики с ботами и кликов по внутриигровому UI.
+
+### What's New (EN)
+- **Unlocked 4 hidden battlefields + Classic mode across all 16 maps (32 playable presets):** **Oasis**, **Changban**, **Vesuvius**, and **Mycale** are now playable alongside all 12 standard maps in both **Territory (Respawn)** and **Classic (1 Life / Base Capture)** modes (live-verified in-game).
+- **Classic mode with AI bots fixed (`online_platform_netease.Release.dll`):** Safe 6-byte runtime null-guard for CA build `35732`'s AI crash at `game.dll+0x4254df` when Territory respawn zones are empty, plus automatic `twa_mod.dll` initialization.
+- **Mode & Map Selector everywhere:**
+  - **In-game Hangar bar (`twa_mod.lua` v1.5, auto RU/EN):** live `Territory` / `Classic` checkboxes + clickable native `[ MAP: Random / Oasis / Changban / Vesuvius / Mycale / ... ]` selector button.
+  - **TWA Launcher (`TWA_Launcher.exe`):** Battle Mode & Map dropdowns synced via `GET/POST /api/player/match_prefs` and `/api/server/set_active_player`.
+  - **In-game Chat Commands:** `/mode [territory|classic|all]`, `/map <name|random>`, `/maps`.
+  - **Custom Battles / Private Lobby:** all 32 map presets selectable natively.
+- **Bulletproof per-server mod isolation:** Server `.pack` mods are cached in `data/_twa_mod_cache/<server_slug>/` and only the active server's mods are staged into `data/` on launch — preventing even `movie`-type (`type=4`) `.pack` mods from ever bleeding into other servers.
+- **Self-checks:** expanded to **13/13 PASS**.
+
+---
+
 ## v1.4.0 — Хранение результатов боёв на диске, ротация логов и автоочистка (`/admin2`)
 
 ### Что нового (RU)

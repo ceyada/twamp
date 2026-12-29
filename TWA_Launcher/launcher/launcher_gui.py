@@ -82,6 +82,31 @@ BORDER = "#2a3244"
 
 AUTO_REFRESH_CHOICES = (0, 10, 15, 20, 30, 60)
 
+DEFAULT_BATTLE_MAPS: list[dict] = [
+    {"key": "rubicon", "name_ru": "Рубикон", "name_en": "Rubicon", "hidden_unlock": False},
+    {"key": "oasis", "name_ru": "Оазис", "name_en": "Oasis", "hidden_unlock": True},
+    {"key": "changban", "name_ru": "Чанбань", "name_en": "Changban", "hidden_unlock": True},
+    {"key": "vesuvius", "name_ru": "Везувий", "name_en": "Vesuvius", "hidden_unlock": True},
+    {"key": "mycale", "name_ru": "Микале", "name_en": "Mycale", "hidden_unlock": True},
+    {"key": "salernum", "name_ru": "Салернум", "name_en": "Salernum", "hidden_unlock": False},
+    {"key": "alps", "name_ru": "Альпы", "name_en": "Alps", "hidden_unlock": False},
+    {"key": "thermopylae", "name_ru": "Фермопилы", "name_en": "Thermopylae", "hidden_unlock": False},
+    {"key": "marathon", "name_ru": "Марафон", "name_en": "Marathon", "hidden_unlock": False},
+    {"key": "teutoburg_forest", "name_ru": "Тевтобургский лес", "name_en": "Teutoburg Forest", "hidden_unlock": False},
+    {"key": "capitoline_hill", "name_ru": "Капитолийский холм", "name_en": "Capitoline Hill", "hidden_unlock": False},
+    {"key": "capua", "name_ru": "Капуя", "name_en": "Capua", "hidden_unlock": False},
+    {"key": "gergovia", "name_ru": "Герговия", "name_en": "Gergovia", "hidden_unlock": False},
+    {"key": "germania", "name_ru": "Германия", "name_en": "Germania", "hidden_unlock": False},
+    {"key": "hadrians_wall", "name_ru": "Вал Адриана", "name_en": "Hadrian's Wall", "hidden_unlock": False},
+    {"key": "passage_of_augustus", "name_ru": "Перевал Августа", "name_en": "Passage of Augustus", "hidden_unlock": False},
+]
+
+MODE_PRESETS: list[tuple[str, list[str], str]] = [
+    ("both", ["territory", "annihilation"], "pref_mode_both"),
+    ("territory", ["territory"], "pref_mode_territory"),
+    ("classic", ["annihilation"], "pref_mode_classic"),
+]
+
 
 def http_json(url: str, method: str = "GET", payload: dict | None = None, headers: dict | None = None, timeout: float = 4.0) -> tuple[int, dict]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
@@ -140,6 +165,13 @@ class TWALauncherApp:
         self.selected_key: str | None = None
         self.current_page: str = "servers"
         self.game_dir_var = tk.StringVar(value=self.cfg.get("game_dir", ""))
+
+        # Battle mode & map preferences (synced live with server & in-game Lua bar!)
+        self.pref_mode_key: str = str(self.cfg.get("preferred_mode_preset") or "both")
+        if self.pref_mode_key not in ("both", "territory", "classic"):
+            self.pref_mode_key = "both"
+        self.pref_map_key: str = str(self.cfg.get("preferred_map") or "random")
+        self._map_choices_keys: list[str] = ["random"] + [m["key"] for m in DEFAULT_BATTLE_MAPS]
 
         # Safe periodic auto-refresh & beacon state
         self._auto_timer_id: str | None = None
@@ -389,7 +421,7 @@ class TWALauncherApp:
         )
         self.btn_promo.pack(side="right")
 
-        # Selected Server Info Strip
+        # Selected Server Info Strip + Battle Mode & Map Selector
         info = tk.Frame(parent, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
         info.pack(fill="x", side="bottom", pady=(10, 0))
         i_in = tk.Frame(info, bg=BG_PANEL)
@@ -397,7 +429,29 @@ class TWALauncherApp:
         self.srv_title_lbl = tk.Label(i_in, font=("Segoe UI", 11, "bold"), bg=BG_PANEL, fg=GOLD_LIGHT, anchor="w")
         self.srv_title_lbl.pack(fill="x")
         self.srv_motd_lbl = tk.Label(i_in, font=("Segoe UI", 10), bg=BG_PANEL, fg=TEXT_MUTED, anchor="w")
-        self.srv_motd_lbl.pack(fill="x", pady=(2, 0))
+        self.srv_motd_lbl.pack(fill="x", pady=(2, 6))
+
+        prefs_row = tk.Frame(i_in, bg=BG_PANEL)
+        prefs_row.pack(fill="x")
+        self.pref_mode_lbl = tk.Label(prefs_row, font=("Segoe UI", 9, "bold"), bg=BG_PANEL, fg=TEXT_MAIN)
+        self.pref_mode_lbl.pack(side="left", padx=(0, 6))
+        self.pref_mode_var = tk.StringVar()
+        self.pref_mode_combo = ttk.Combobox(
+            prefs_row, textvariable=self.pref_mode_var, state="readonly",
+            width=32, font=("Segoe UI", 9, "bold"), style="TWA.TCombobox"
+        )
+        self.pref_mode_combo.pack(side="left", padx=(0, 18))
+        self.pref_mode_combo.bind("<<ComboboxSelected>>", self._on_match_prefs_changed)
+
+        self.pref_map_lbl = tk.Label(prefs_row, font=("Segoe UI", 9, "bold"), bg=BG_PANEL, fg=TEXT_MAIN)
+        self.pref_map_lbl.pack(side="left", padx=(0, 6))
+        self.pref_map_var = tk.StringVar()
+        self.pref_map_combo = ttk.Combobox(
+            prefs_row, textvariable=self.pref_map_var, state="readonly",
+            width=26, font=("Segoe UI", 9, "bold"), style="TWA.TCombobox"
+        )
+        self.pref_map_combo.pack(side="left")
+        self.pref_map_combo.bind("<<ComboboxSelected>>", self._on_match_prefs_changed)
 
         # Server Table (includes Access lock column!)
         tbl_wrap = tk.Frame(parent, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
@@ -755,6 +809,9 @@ class TWALauncherApp:
         self.btn_glang_import.config(text=self._t("glang_import_btn"))
         self.btn_glang_reset.config(text=self._t("glang_reset_btn"))
         self.mods_title_lbl.config(text=self._t("mods_title"))
+        self.pref_mode_lbl.config(text=self._t("pref_mode_lbl"))
+        self.pref_map_lbl.config(text=self._t("pref_map_lbl"))
+        self._refresh_match_prefs_widgets()
 
         self._refresh_game_lang_ui()
 
@@ -1177,6 +1234,85 @@ class TWALauncherApp:
             self.acc_pill.config(text=f"{sess.get('username')}{v_str}", fg=GOLD_LIGHT)
         else:
             self.acc_pill.config(text=self._t("pill_login"), fg=TEXT_MAIN)
+        self._refresh_match_prefs_widgets()
+
+    def _current_mode_list(self) -> list[str]:
+        for pk, mlist, _ in MODE_PRESETS:
+            if pk == self.pref_mode_key:
+                return list(mlist)
+        return ["territory", "annihilation"]
+
+    def _refresh_match_prefs_widgets(self):
+        mode_labels = [self._t(i18n_k) for _, _, i18n_k in MODE_PRESETS]
+        self.pref_mode_combo["values"] = mode_labels
+        sel_m_idx = next((i for i, (pk, _, _) in enumerate(MODE_PRESETS) if pk == self.pref_mode_key), 0)
+        self.pref_mode_var.set(mode_labels[sel_m_idx])
+
+        srv = self._get_selected_server()
+        meta = self.server_meta_cache.get(f"{srv['ip']}:{srv['port']}") if srv else None
+        srv_maps = (meta or {}).get("maps")
+        maps_src = srv_maps if (isinstance(srv_maps, list) and srv_maps) else DEFAULT_BATTLE_MAPS
+
+        keys = ["random"]
+        labels = [self._t("pref_map_random", cnt=len(maps_src))]
+        for m in maps_src:
+            mk = str(m.get("key") or "")
+            if not mk:
+                continue
+            disp = str(m.get("name_ru") if self.lang == "ru" else m.get("name_en")) or mk
+            if m.get("hidden_unlock"):
+                disp = f"★ {disp}"
+            keys.append(mk)
+            labels.append(disp)
+
+        self._map_choices_keys = keys
+        self.pref_map_combo["values"] = labels
+        if self.pref_map_key in keys:
+            self.pref_map_var.set(labels[keys.index(self.pref_map_key)])
+        else:
+            self.pref_map_key = "random"
+            self.pref_map_var.set(labels[0])
+
+    def _on_match_prefs_changed(self, _event=None):
+        m_idx = self.pref_mode_combo.current()
+        if 0 <= m_idx < len(MODE_PRESETS):
+            self.pref_mode_key = MODE_PRESETS[m_idx][0]
+        map_idx = self.pref_map_combo.current()
+        if 0 <= map_idx < len(self._map_choices_keys):
+            self.pref_map_key = self._map_choices_keys[map_idx]
+
+        self.cfg["preferred_mode_preset"] = self.pref_mode_key
+        self.cfg["preferred_map"] = self.pref_map_key
+        save_launcher_config(self.cfg)
+
+        if not self._is_launching:
+            self.status_bar.config(
+                text=self._t("pref_saved_status", mode=self.pref_mode_var.get(), map=self.pref_map_var.get()),
+                fg=GOLD_LIGHT,
+            )
+
+        # Live-push to currently selected online server if authenticated
+        srv = self._get_selected_server()
+        if not srv:
+            return
+        skey = f"{srv['ip']}:{srv['port']}"
+        sess = self.sessions.get(skey)
+        if not sess or not sess.get("token"):
+            return
+        modes_payload = self._current_mode_list()
+        map_payload = self.pref_map_key
+        pw_hdrs = self._pw_headers(skey)
+
+        def _push():
+            http_json(
+                f"http://{skey}/api/player/match_prefs",
+                method="POST",
+                payload={"token": sess["token"], "modes": modes_payload, "map": map_payload},
+                headers={"X-Session-Token": sess["token"], **pw_hdrs},
+                timeout=3.0,
+            )
+
+        threading.Thread(target=_push, daemon=True).start()
 
     def _refresh_favorites_servers(self, manual: bool = False):
         self._ping_server_list(self.servers, manual=manual)
@@ -1620,7 +1756,11 @@ class TWALauncherApp:
                 code, res = http_json(
                     f"http://{skey}/api/server/set_active_player",
                     method="POST",
-                    payload={"token": sess["token"]},
+                    payload={
+                        "token": sess["token"],
+                        "preferred_modes": self._current_mode_list(),
+                        "preferred_map": self.pref_map_key,
+                    },
                     headers=pw_hdrs,
                     timeout=4.0,
                 )

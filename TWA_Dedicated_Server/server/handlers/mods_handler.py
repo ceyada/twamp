@@ -80,6 +80,18 @@ def _file_sha256(path: str) -> tuple[int, str]:
     return sz, digest
 
 
+def _peek_pack_type(path: str) -> str:
+    try:
+        with open(path, "rb") as f:
+            hdr = f.read(8)
+        if len(hdr) >= 8 and hdr[:4] in (b"PFH4", b"PFH5"):
+            flags = struct.unpack_from("<I", hdr, 4)[0]
+            return {0: "boot", 1: "release", 2: "patch", 3: "mod", 4: "movie"}.get(flags & 0x0F, "unknown")
+    except OSError:
+        pass
+    return "unknown"
+
+
 def list_server_mods(include_disabled: bool = False) -> list[dict[str, Any]]:
     cfg = load_server_config()
     if not include_disabled and not cfg.get("mods_enabled", True):
@@ -105,6 +117,7 @@ def list_server_mods(include_disabled: bool = False) -> list[dict[str, Any]]:
                 "filename": fname,
                 "size": sz,
                 "sha256": sha,
+                "pack_type": _peek_pack_type(full),
                 "enabled": enabled,
                 "required": bool(ov.get("required", True)),
                 "description": str(ov.get("description", f"Server mod package: {fname}")),

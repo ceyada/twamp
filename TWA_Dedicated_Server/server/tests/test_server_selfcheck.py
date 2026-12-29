@@ -932,8 +932,99 @@ async def main():
                 rids = {row[0] for row in conn.execute("SELECT battle_id FROM replays WHERE user_id = 10001").fetchall()}
                 assert "rep_old_fav" in rids and "rep_old_del" not in rids
 
-            print("[OK 12/12] Disk-Backed SQLite battle_results, Log Rotation & Admin v2 Maintenance Cleanup (VACUUM)")
-            print("\nALL 12 STANDALONE SERVER SELF-CHECKS PASSED!")
+            print("[OK 12/13] Disk-Backed SQLite battle_results, Log Rotation & Admin v2 Maintenance Cleanup (VACUUM)")
+
+            # ------------------------------------------------------------------
+            # 13. Unlocked 16 Battlefields × 2 Modes (32 Maps), Player Mode/Map Prefs,
+            #     In-Game `queue_modes` RPC (`map`), Chat Commands (`/mode`, `/map`, `/maps`) & Mod Isolation
+            # ------------------------------------------------------------------
+            # 13a. `/api/server/info` exposes all 16 verified battlefields including hidden 4
+            async with http.get(f"{base}/api/server/info") as r:
+                info13 = await r.json()
+                mkeys = {m["key"] for m in info13.get("maps", [])}
+                assert r.status == 200 and len(mkeys) == 16, f"Expected 16 maps, got {len(mkeys)}"
+                for hidden_k in ("oasis", "changban", "vesuvius", "mycale"):
+                    assert hidden_k in mkeys, f"Hidden map {hidden_k} missing from /api/server/info!"
+
+            # 13b. `maps.json` & Custom Battle lobby expose all 32 presets (16 Territory + 16 Classic)
+            async with http.get(f"{base}/maps.json") as r:
+                mj = await r.json()
+                assert r.status == 200 and len(mj["maps"]) == 32, f"Expected 32 maps in maps.json, got {len(mj['maps'])}"
+
+            # 13c. `/v2/rpc/queue_modes?unwrap` saves modes + map AND starts strictly with `{"modes"` (<=255B)
+            async with http.post(
+                f"{base}/v2/rpc/queue_modes?unwrap",
+                headers={"Authorization": f"Bearer {tok1}"},
+                json={"modes": ["annihilation"], "map": "oasis"},
+            ) as r:
+                raw_qm = await r.text()
+                assert r.status == 200 and raw_qm.startswith('{"modes"') and len(raw_qm) < 255, f"Bad queue_modes wire: {raw_qm!r}"
+                qm_doc = json.loads(raw_qm)
+                assert qm_doc["modes"] == ["annihilation"] and qm_doc["map"] == "oasis"
+
+            # 13d. Matchmaking honors chosen Classic mode + Oasis map even with AI bots (PvE)!
+            mm_mgr = app["matchmaker"]
+            picked_classic_oasis = mm_mgr._pick_battle_map(["annihilation"], preferred_map="oasis", has_ai_bots=True)
+            assert picked_classic_oasis == "oasis", f"Expected 'oasis', got {picked_classic_oasis!r}"
+            picked_terr_changban = mm_mgr._pick_battle_map(["territory"], preferred_map="changban", has_ai_bots=True)
+            assert picked_terr_changban == "changban_territory", f"Expected 'changban_territory', got {picked_terr_changban!r}"
+
+            # 13e. `/api/player/match_prefs` GET/POST + `/api/server/set_active_player` preference sync
+            async with http.post(
+                f"{base}/api/player/match_prefs",
+                headers={"X-Session-Token": tok1},
+                json={"modes": ["territory"], "map": "vesuvius"},
+            ) as r:
+                mp_r = await r.json()
+                assert r.status == 200 and mp_r["modes"] == ["territory"] and mp_r["map"] == "vesuvius"
+            async with http.post(
+                f"{base}/api/server/set_active_player",
+                json={"token": tok1, "preferred_modes": ["annihilation"], "preferred_map": "mycale"},
+            ) as r:
+                sap = await r.json()
+                assert r.status == 200 and sap["match_prefs"] == {"modes": ["annihilation"], "map": "mycale"}
+
+            # 13f. In-game chat commands `/mode`, `/map`, `/maps`
+            from server.plugin_manager import plugin_manager as pm13
+
+            r_maps = " ".join(await pm13.emit_chat_message(10001, "Alpha", "global", "/maps"))
+            assert r_maps and "Оазис" in r_maps and "Чанбань" in r_maps and "Везувий" in r_maps and "Микале" in r_maps
+            r_map_set = " ".join(await pm13.emit_chat_message(10001, "Alpha", "global", "/map оазис"))
+            assert r_map_set and "Оазис" in r_map_set
+            r_mode_set = " ".join(await pm13.emit_chat_message(10001, "Alpha", "global", "/mode territory"))
+            assert r_mode_set and "Территория" in r_mode_set
+            assert live_db.get_match_prefs(10001) == {"modes": ["territory"], "map": "oasis"}
+
+            # 13g. Launcher Bulletproof Mod Isolation (`data/_twa_mod_cache/` + `cleanup_inactive_server_mods`)
+            launcher_root = os.path.abspath(os.path.join(BASE_DIR, "..", "TWA_Launcher"))
+            if os.path.isdir(launcher_root):
+                if launcher_root not in sys.path:
+                    sys.path.insert(0, launcher_root)
+                from launcher.process_manager import cleanup_inactive_server_mods
+
+                import shutil as _shutil
+
+                fake_game = tempfile.mkdtemp(prefix="twa_mod_iso_")
+                try:
+                    fake_data = os.path.join(fake_game, "data")
+                    os.makedirs(fake_data, exist_ok=True)
+                    # Simulate leftover movie-type mod from Server A + active mod for Server B + vanilla pack
+                    with open(os.path.join(fake_data, "srvmod_srvA_8000_movie.pack"), "wb") as f:
+                        f.write(b"PFH5\x04\x00\x00\x00")
+                    with open(os.path.join(fake_data, "srvmod_srvB_8000_mod.pack"), "wb") as f:
+                        f.write(b"PFH5\x03\x00\x00\x00")
+                    with open(os.path.join(fake_data, "twa_loc_ru.pack"), "wb") as f:
+                        f.write(b"PFH5\x03\x00\x00\x00")
+                    removed_cnt = cleanup_inactive_server_mods(fake_game, ["srvmod_srvB_8000_mod.pack"])
+                    assert removed_cnt == 1
+                    assert not os.path.exists(os.path.join(fake_data, "srvmod_srvA_8000_movie.pack"))
+                    assert os.path.exists(os.path.join(fake_data, "srvmod_srvB_8000_mod.pack"))
+                    assert os.path.exists(os.path.join(fake_data, "twa_loc_ru.pack"))
+                finally:
+                    _shutil.rmtree(fake_game, ignore_errors=True)
+
+            print("[OK 13/13] 16 Battlefields × 2 Modes (32 Maps), Mode/Map Prefs, Chat Commands & Mod Cache Isolation")
+            print("\nALL 13 STANDALONE SERVER SELF-CHECKS PASSED!")
     finally:
         await app["matchmaker"].stop()
         await voice.stop()

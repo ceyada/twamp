@@ -14,6 +14,7 @@ from aiohttp import web
 from server.config import get_catalog_meta, load_server_config, resolve_public_host
 from server.db.database import db
 from server.handlers.mods_handler import list_server_mods
+from server.maps_catalog import ALL_BASE_KEYS, get_public_maps_payload
 from server.security import (
     check_ip_rate_limit,
     get_client_ip,
@@ -316,16 +317,66 @@ async def handle_api_set_active_player(request: web.Request) -> web.Response:
         return web.json_response({"status": "error", "message": "Invalid session token"}, status=401)
     bind_ip_token(request.remote, resolved["token"])
     uid_int = int(resolved["user_id"])
+    # Optional Launcher-supplied battle mode & map preferences
+    pref_modes = body.get("preferred_modes") if isinstance(body.get("preferred_modes"), list) else None
+    pref_map = body.get("preferred_map") if "preferred_map" in body else None
+    if pref_modes is not None or pref_map is not None:
+        match_prefs = db.set_match_prefs(
+            uid_int,
+            modes=[str(m) for m in pref_modes] if pref_modes is not None else None,
+            preferred_map=str(pref_map) if pref_map is not None else None,
+        )
+    else:
+        match_prefs = db.get_match_prefs(uid_int)
     return web.json_response(
         {
             "status": "ok",
             "onboarding_seen": db.get_onboarding_seen(uid_int),
             "vip": db.get_vip_info(uid_int),
+            "match_prefs": match_prefs,
             "active_player": {
                 "user_id": uid_int,
                 "username": resolved["username"],
                 "nickname": resolved["display_name"],
             },
+        }
+    )
+
+
+async def handle_api_match_prefs(request: web.Request) -> web.Response:
+    """
+    `GET/POST /api/player/match_prefs` — reads or updates a player's battle mode
+    (`modes`: `["territory"]`, `["annihilation"]`, or both) and preferred map (`map`: `"random"` or one of 16 maps).
+    """
+    body = await read_json_body(request) if request.method == "POST" else {}
+    tok = (
+        request.headers.get("X-Session-Token")
+        or request.headers.get("Authorization")
+        or body.get("token")
+        or request.query.get("token")
+        or ""
+    )
+    resolved = db.resolve_token(str(tok)) if tok else None
+    if not resolved:
+        resolved = resolve_request_user(request, body)
+    uid_int = int(resolved["user_id"])
+    if request.method == "POST":
+        modes_in = body.get("modes") if isinstance(body.get("modes"), list) else None
+        map_in = body.get("map") if "map" in body else body.get("preferred_map")
+        prefs = db.set_match_prefs(
+            uid_int,
+            modes=[str(m) for m in modes_in] if modes_in is not None else None,
+            preferred_map=str(map_in) if map_in is not None else None,
+        )
+    else:
+        prefs = db.get_match_prefs(uid_int)
+    return web.json_response(
+        {
+            "status": "ok",
+            "user_id": uid_int,
+            "modes": prefs["modes"],
+            "map": prefs["map"],
+            "maps": get_public_maps_payload(),
         }
     )
 
@@ -377,6 +428,8 @@ async def handle_api_server_info(request: web.Request) -> web.Response:
             "max_players": 200,
             "registered_accounts": counts["registered_accounts"],
             "factions": factions,
+            "battle_modes": ["territory", "annihilation"],
+            "maps": get_public_maps_payload(),
             "vip_multiplier": float(cfg.get("vip_reward_multiplier", 1.5)),
             "external_checkout_url": str((cfg.get("monetization") or {}).get("external_checkout_url") or ""),
             "mods_count": len(mods),
@@ -423,6 +476,7 @@ async def handle_twa_mod_status(request: web.Request) -> web.Response:
             },
             "allowed": ["territory", "annihilation"],
         },
+        "maps": ["random"] + [m["key"] for m in get_public_maps_payload()],
         "battles": battles_out,
     }
     return web.Response(
@@ -434,18 +488,21 @@ async def handle_twa_mod_status(request: web.Request) -> web.Response:
 async def handle_queue_modes_rpc(request: web.Request) -> web.Response:
     """
     `POST /v2/rpc/queue_modes?unwrap` called by `twa_mod.dll`.
-    CRITICAL (`0x10001b5b` in `twa_mod.dll`): the response body MUST begin with `{"modes"`!
+    CRITICAL (`0x10001b5b` in `twa_mod.dll`): the response body MUST begin with `{"modes"`
+    and fit within 255 bytes! Also carries `"map"` for the in-game Map Selector button!
     """
     body = await read_json_body(request)
     user = resolve_request_user(request, body)
     uid = int(user["user_id"])
 
-    if "modes" in body and isinstance(body["modes"], list):
-        modes = db.set_queue_modes(uid, [str(m) for m in body["modes"]])
+    modes_in = [str(m) for m in body["modes"]] if isinstance(body.get("modes"), list) else None
+    map_in = str(body["map"]) if isinstance(body.get("map"), str) else None
+    if modes_in is not None or map_in is not None:
+        prefs = db.set_match_prefs(uid, modes=modes_in, preferred_map=map_in)
     else:
-        modes = db.get_queue_modes(uid)
+        prefs = db.get_match_prefs(uid)
 
-    compact = json.dumps({"modes": modes}, separators=(",", ":"))
+    compact = json.dumps({"modes": prefs["modes"], "map": prefs["map"]}, separators=(",", ":"))
     return web.Response(text=compact, content_type="application/json")
 
 

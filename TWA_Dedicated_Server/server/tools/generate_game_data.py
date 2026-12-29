@@ -2161,17 +2161,15 @@ def generate_all_game_data():
     # -------------------------------------------------------------------------
     # 5. Build `maps.json`, `defaults.json`, `packages.json`, `game_config.json`, etc.
     # -------------------------------------------------------------------------
-    # battles_tables: [key, battle_type, is_tutorial, tile_path, minimap, ..., p0, p1, enabled_mp(col 8), ...]
-    # Exclude `alpis_graia_territory` (missing loading screen & snow crash) and `oasis_territory` (placeholder minimap)
-    excluded_incomplete = {"alpis_graia_territory", "oasis_territory", "alpis_graia", "oasis"}
-    maps_list = []
+    # All 16 physically verified battlefields in `terrain_maps_0..16.pack` × 2 modes (Territory + Classic) = 32 maps!
+    from server.maps_catalog import ALL_PLAYABLE_MAP_KEYS
+
+    playable_set = set(ALL_PLAYABLE_MAP_KEYS)
+    maps_list = [{"key": k, "map_name": k, "value": 1} for k in ALL_PLAYABLE_MAP_KEYS]
     battle_maps_meta = []
     for r in battles_rows:
         bkey, btype, is_tut, tile_path = r[0], r[1], int(r[2]), r[3]
-        enabled_mp = int(r[8]) if len(r) > 8 else 0
-        if is_tut == 0 and enabled_mp == 1 and btype in ("territory", "classic") and "front_end" not in tile_path:
-            if btype == "territory" and bkey not in excluded_incomplete:
-                maps_list.append({"key": bkey, "map_name": bkey, "value": 1})
+        if is_tut == 0 and btype in ("territory", "classic") and bkey in playable_set:
             battle_maps_meta.append(
                 {
                     "key": bkey,
@@ -2181,8 +2179,6 @@ def generate_all_game_data():
                     "tile": tile_path,
                 }
             )
-    # Put iconic Rubicon first so Private Lobby opens on a rich, fully complete map!
-    maps_list.sort(key=lambda m: (0 if m["key"] == "rubicon_territory" else 1, m["key"]))
     maps_obj = {"maps": maps_list, "rewards": []}
 
     default_profile_pos = sorted(

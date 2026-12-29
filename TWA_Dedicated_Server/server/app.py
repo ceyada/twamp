@@ -12,6 +12,7 @@ import server.db.database as db_mod
 from server.handlers.auth_handler import (
     handle_api_account_me,
     handle_api_login,
+    handle_api_match_prefs,
     handle_api_register,
     handle_api_server_info,
     handle_api_set_active_player,
@@ -382,6 +383,8 @@ def create_app(xmpp_server=None, relay_server=None, voice_server=None, beacon_se
     r.add_post("/api/auth/register", handle_api_register)
     r.add_post("/api/auth/login", handle_api_login)
     r.add_get("/api/account/me", handle_api_account_me)
+    r.add_get("/api/player/match_prefs", handle_api_match_prefs)
+    r.add_post("/api/player/match_prefs", handle_api_match_prefs)
     r.add_post("/api/server/set_active_player", handle_api_set_active_player)
     r.add_post("/api/server/verify_password", handle_api_verify_password)
     r.add_get("/api/server/info", handle_api_server_info)

@@ -115,8 +115,9 @@ def ensure_runtime_overlay() -> None:
     sc_m, sc_s = _file_sig(SHOP_CONFIG_PATH)
     ec_m, ec_s = _file_sig(ECONOMY_CONFIG_PATH)
     cat_m, _cat_s = _file_sig(cat_path)
+    maps_m, maps_s = _file_sig(os.path.join(DATA_DIR, "maps.json"))
     srv_m, srv_s = _file_sig(SERVER_CONFIG_PATH)
-    sig = (sc_m, sc_s, ec_m, ec_s, cat_m, srv_m ^ srv_s)
+    sig = (sc_m, sc_s, ec_m, ec_s, cat_m ^ maps_m ^ maps_s, srv_m ^ srv_s)
     if _CACHE_SIG == sig:
         return
 

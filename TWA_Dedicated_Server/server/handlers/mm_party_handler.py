@@ -228,6 +228,7 @@ class QueueTicket:
     tier: int
     preferred_modes: list[str]  # ["territory", "annihilation"]
     enqueued_at: float
+    preferred_map: str = "random"
     force_now: bool = False
     member_details: dict[str, dict[str, Any]] = field(default_factory=dict)  # uid -> pmd
 
@@ -323,46 +324,41 @@ class MatchmakingAndPartyManager:
             },
         )
 
-    def _pick_battle_map(self, preferred_modes: list[str], has_ai_bots: bool = True) -> str:
-        # Verified officially enabled MP maps from `wad.pack/db/battles_tables` (`col[8] == 1`).
-        # Note: in build `35732`, CA's battle AI at `game.dll+0x4254df` dereferences Territory respawn
-        # zones (`[battle_world + 0x24dc]`) unconditionally when AI units exist; on `classic` maps
-        # that list is empty, causing an instant NULL deref on battle phase 7 start.
-        # Therefore, whenever AI bots participate in a match we MUST use a `*_territory` map!
-        territory_maps = [
-            "rubicon_territory",
-            "salernum_territory",
-            "alps_territory",
-            "thermopylae_territory",
-            "marathon_territory",
-            "teutoburg_forest_territory",
-            "capitoline_hill_territory",
-            "capua_territory",
-            "gergovia_territory",
-            "germania_territory",
-            "hadrians_wall_territory",
-            "passage_of_augustus_territory",
-        ]
-        classic_maps = [
-            "rubicon",
-            "salernum",
-            "alps",
-            "thermopylae",
-            "marathon",
-            "teutoburg_forest",
-            "capitoline_hill",
-            "capua",
-            "changban",
-            "gergovia",
-            "germania",
-            "hadrians_wall",
-            "passage_of_augustus",
-        ]
-        if has_ai_bots:
-            return random.choice(territory_maps)
+    def _pick_battle_map(
+        self,
+        preferred_modes: list[str],
+        preferred_map: str = "random",
+        has_ai_bots: bool = True,
+    ) -> str:
+        from server.maps_catalog import (
+            BATTLEFIELD_BY_KEY,
+            get_enabled_maps_by_mode,
+            normalize_preferred_map,
+        )
+
+        cfg = load_server_config()
+        allow_classic_ai = bool(cfg.get("classic_mode_with_ai", True))
+        territory_maps, classic_maps = get_enabled_maps_by_mode()
 
         want_terr = "territory" in preferred_modes
         want_annih = "annihilation" in preferred_modes
+        if not want_terr and not want_annih:
+            want_terr, want_annih = True, True
+        if has_ai_bots and not allow_classic_ai:
+            want_terr, want_annih = True, False
+
+        pref_base = normalize_preferred_map(preferred_map)
+        if pref_base != "random" and pref_base in BATTLEFIELD_BY_KEY:
+            specific_candidates: list[str] = []
+            t_key = f"{pref_base}_territory"
+            c_key = pref_base
+            if want_terr and t_key in territory_maps:
+                specific_candidates.append(t_key)
+            if want_annih and c_key in classic_maps:
+                specific_candidates.append(c_key)
+            if specific_candidates:
+                return random.choice(specific_candidates)
+
         candidates: list[str] = []
         if want_terr:
             candidates.extend(territory_maps)
@@ -443,9 +439,14 @@ class MatchmakingAndPartyManager:
 
         avg_tier = max(1, round(sum(t.tier for t in all_tickets) / max(1, len(all_tickets))))
         pref_modes = all_tickets[0].preferred_modes if all_tickets else ["territory", "annihilation"]
+        pref_map = "random"
+        for t in all_tickets:
+            if t.preferred_map and t.preferred_map != "random":
+                pref_map = t.preferred_map
+                break
         total_humans = sum(len(t.user_ids) for t in all_tickets)
         has_ai_bots = (mode == "pve") or (total_humans < team_size * 2)
-        map_name = self._pick_battle_map(pref_modes, has_ai_bots=has_ai_bots)
+        map_name = self._pick_battle_map(pref_modes, preferred_map=pref_map, has_ai_bots=has_ai_bots)
 
         participants_for_relay: list[dict[str, Any]] = []
         team0_players: list[dict[str, Any]] = []
@@ -812,7 +813,9 @@ async def handle_matchmake(request: web.Request) -> web.Response:
     else:
         mode = "pvp"
 
-    preferred_modes = db.get_queue_modes(int(uid))
+    prefs = db.get_match_prefs(int(uid))
+    preferred_modes = prefs["modes"]
+    preferred_map = prefs["map"]
     squad = db.get_commander_squad_summary(int(uid))
     tier = int(squad["max_tier"])
 
@@ -838,6 +841,7 @@ async def handle_matchmake(request: web.Request) -> web.Response:
         party_id=pid if party else "",
         tier=tier,
         preferred_modes=preferred_modes,
+        preferred_map=preferred_map,
         enqueued_at=time.time(),
         member_details=member_details,
     )

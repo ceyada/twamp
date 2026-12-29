@@ -248,6 +248,14 @@ STRINGS: dict[str, dict[str, str]] = {
         "inst_nodir_title": "Папка игры не найдена",
         "inst_nodir_msg": "Выберите папку, в которой находятся Arena.exe, game.dll и папка data/.",
         "inst_restore_ask": "Восстановить оригинальные game.dll / сетевые DLL из резервной копии (.orig.bak)?",
+        # Battle Mode & Map Selector (v1.5.0)
+        "pref_mode_lbl": "Режим боя:",
+        "pref_map_lbl": "Карта:",
+        "pref_mode_both": "Территория + Классика (случайно)",
+        "pref_mode_territory": "Территория (респавн и точки)",
+        "pref_mode_classic": "Классика (1 жизнь, захват базы)",
+        "pref_map_random": "Случайная (все {cnt})",
+        "pref_saved_status": "Настройки боя сохранены: {mode} • Карта: {map}",
     },
     "en": {
         # Common
@@ -486,6 +494,14 @@ STRINGS: dict[str, dict[str, str]] = {
         "inst_nodir_title": "Game Folder Not Found",
         "inst_nodir_msg": "Please select the folder containing Arena.exe, game.dll and data/.",
         "inst_restore_ask": "Restore original game.dll / platform DLLs from backup (.orig.bak)?",
+        # Battle Mode & Map Selector (v1.5.0)
+        "pref_mode_lbl": "Battle Mode:",
+        "pref_map_lbl": "Map:",
+        "pref_mode_both": "Territory + Classic (Random)",
+        "pref_mode_territory": "Territory (Respawn & Points)",
+        "pref_mode_classic": "Classic (1 Life, Base Capture)",
+        "pref_map_random": "Random (All {cnt})",
+        "pref_saved_status": "Battle preferences saved: {mode} • Map: {map}",
     },
 }
 

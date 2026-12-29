@@ -1070,6 +1070,62 @@ public:
 };
 
 // ---------------------------------------------------------------------------
+// Runtime Fix for CA Build 35732 Classic-Mode AI NULL Dereference (`game.dll`)
+// ---------------------------------------------------------------------------
+// On non-territory (`classic` / Annihilation) maps, the Territory respawn-zone
+// list at `[battle_world + 0x24dc]` is empty. At `game.dll+0x4254ad`, when
+// `ebx->count() == 0` (or no matching zone is found at `0x4254d2`), CA sets
+// `eax = 0` and immediately executes `movss xmm0, [eax + 0x20]` at `+0x4254df`
+// whenever AI bots are present. Redirecting both empty-zone paths to the loop's
+// existing skip label `+0x4255db` restores full PvE/PvP AI support on ALL 16
+// Classic maps without affecting Territory maps or game.dll's on-disk SHA-256!
+static void apply_classic_ai_null_guard() {
+    static std::atomic<bool> patched{false};
+    if (patched.exchange(true)) return;
+
+    HMODULE hGame = GetModuleHandleA("game.dll");
+    if (!hGame) return;
+
+    auto* base = reinterpret_cast<uint8_t*>(hGame);
+    uint8_t* pJe = base + 0x4254AD;
+    uint8_t* pFallback = base + 0x4254D2;
+
+    const uint8_t origJe[2] = {0x74, 0x2E};
+    const uint8_t origFallback[5] = {0x8B, 0x45, 0xE0, 0xEB, 0x08};
+    const uint8_t fixJe[2] = {0x74, 0x23};                   // je +0x23 -> +0x4254D2
+    const uint8_t fixFallback[5] = {0xE9, 0x04, 0x01, 0x00, 0x00}; // jmp +0x104 -> +0x4255DB
+
+    DWORD oldProt = 0;
+    if (!VirtualProtect(pJe, 0x30, PAGE_EXECUTE_READWRITE, &oldProt)) return;
+    if (memcmp(pJe, origJe, sizeof(origJe)) == 0 &&
+        memcmp(pFallback, origFallback, sizeof(origFallback)) == 0) {
+        memcpy(pJe, fixJe, sizeof(fixJe));
+        memcpy(pFallback, fixFallback, sizeof(fixFallback));
+        FlushInstructionCache(GetCurrentProcess(), pJe, 0x30);
+    }
+    DWORD dummy = 0;
+    VirtualProtect(pJe, 0x30, oldProt, &dummy);
+}
+
+static void load_twa_mod_plugin() {
+    static std::atomic<bool> loaded{false};
+    if (loaded.exchange(true)) return;
+
+    char dll_path[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, dll_path, MAX_PATH);
+    std::string dir(dll_path);
+    size_t sl = dir.find_last_of("\\/");
+    std::string full = (sl != std::string::npos) ? (dir.substr(0, sl + 1) + "twa_mod.dll") : "twa_mod.dll";
+
+    HMODULE hMod = LoadLibraryA(full.c_str());
+    if (!hMod) hMod = LoadLibraryA("twa_mod.dll");
+    if (!hMod) return;
+    using TwaInitFn = void (__cdecl*)();
+    auto fn = reinterpret_cast<TwaInitFn>(GetProcAddress(hMod, "twa_init"));
+    if (fn) fn();
+}
+
+// ---------------------------------------------------------------------------
 // 100% NetEase-Free Platform Plugin (`ONLINE_PLATFORM_NETEASE` replacement)
 // ---------------------------------------------------------------------------
 class OpenPlatform final : public IOnlinePlatform {
@@ -1084,6 +1140,8 @@ public:
 
     bool init() override {
         if (initialized_) return true;
+        apply_classic_ai_null_guard();
+        load_twa_mod_plugin();
         WSADATA wsa = {};
         if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) wsa_started_ = true;
         cfg_ = load_runtime_config();
