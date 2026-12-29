@@ -19,22 +19,22 @@ from server.config import load_server_config
 
 # Canonical bit order (bit 0..15) — NEVER reorder existing entries so saved masks stay 100% stable!
 VERIFIED_BATTLEFIELDS: list[dict[str, Any]] = [
-    {"key": "rubicon", "name_ru": "Рубикон", "name_en": "Rubicon", "hidden_unlock": False},
-    {"key": "oasis", "name_ru": "Оазис", "name_en": "Oasis", "hidden_unlock": True},
-    {"key": "changban", "name_ru": "Чанбань", "name_en": "Changban", "hidden_unlock": True},
-    {"key": "vesuvius", "name_ru": "Везувий", "name_en": "Vesuvius", "hidden_unlock": True},
-    {"key": "mycale", "name_ru": "Микале", "name_en": "Mycale", "hidden_unlock": True},
-    {"key": "salernum", "name_ru": "Салернум", "name_en": "Salernum", "hidden_unlock": False},
-    {"key": "alps", "name_ru": "Альпы", "name_en": "Alps", "hidden_unlock": False},
-    {"key": "thermopylae", "name_ru": "Фермопилы", "name_en": "Thermopylae", "hidden_unlock": False},
-    {"key": "marathon", "name_ru": "Марафон", "name_en": "Marathon", "hidden_unlock": False},
-    {"key": "teutoburg_forest", "name_ru": "Тевтобургский лес", "name_en": "Teutoburg Forest", "hidden_unlock": False},
-    {"key": "capitoline_hill", "name_ru": "Капитолийский холм", "name_en": "Capitoline Hill", "hidden_unlock": False},
-    {"key": "capua", "name_ru": "Капуя", "name_en": "Capua", "hidden_unlock": False},
-    {"key": "gergovia", "name_ru": "Герговия", "name_en": "Gergovia", "hidden_unlock": False},
-    {"key": "germania", "name_ru": "Германия", "name_en": "Germania", "hidden_unlock": False},
-    {"key": "hadrians_wall", "name_ru": "Вал Адриана", "name_en": "Hadrian's Wall", "hidden_unlock": False},
-    {"key": "passage_of_augustus", "name_ru": "Перевал Августа", "name_en": "Passage of Augustus", "hidden_unlock": False},
+    {"key": "rubicon", "name_ru": "Рубикон", "name_en": "Rubicon", "name_es": "Rubicón", "hidden_unlock": False},
+    {"key": "oasis", "name_ru": "Оазис", "name_en": "Oasis", "name_es": "Oasis", "hidden_unlock": True},
+    {"key": "changban", "name_ru": "Чанбань", "name_en": "Changban", "name_es": "Changban", "hidden_unlock": True},
+    {"key": "vesuvius", "name_ru": "Везувий", "name_en": "Vesuvius", "name_es": "Vesubio", "hidden_unlock": True},
+    {"key": "mycale", "name_ru": "Микале", "name_en": "Mycale", "name_es": "Mícala", "hidden_unlock": True},
+    {"key": "salernum", "name_ru": "Салернум", "name_en": "Salernum", "name_es": "Salerno", "hidden_unlock": False},
+    {"key": "alps", "name_ru": "Альпы", "name_en": "Alps", "name_es": "Alpes", "hidden_unlock": False},
+    {"key": "thermopylae", "name_ru": "Фермопилы", "name_en": "Thermopylae", "name_es": "Termópilas", "hidden_unlock": False},
+    {"key": "marathon", "name_ru": "Марафон", "name_en": "Marathon", "name_es": "Maratón", "hidden_unlock": False},
+    {"key": "teutoburg_forest", "name_ru": "Тевтобургский лес", "name_en": "Teutoburg Forest", "name_es": "Bosque de Teutoburgo", "hidden_unlock": False},
+    {"key": "capitoline_hill", "name_ru": "Капитолийский холм", "name_en": "Capitoline Hill", "name_es": "Colina Capitolina", "hidden_unlock": False},
+    {"key": "capua", "name_ru": "Капуя", "name_en": "Capua", "name_es": "Capua", "hidden_unlock": False},
+    {"key": "gergovia", "name_ru": "Герговия", "name_en": "Gergovia", "name_es": "Gergovia", "hidden_unlock": False},
+    {"key": "germania", "name_ru": "Германия", "name_en": "Germania", "name_es": "Germania", "hidden_unlock": False},
+    {"key": "hadrians_wall", "name_ru": "Вал Адриана", "name_en": "Hadrian's Wall", "name_es": "Muro de Adriano", "hidden_unlock": False},
+    {"key": "passage_of_augustus", "name_ru": "Перевал Августа", "name_en": "Passage of Augustus", "name_es": "Paso de Augusto", "hidden_unlock": False},
 ]
 
 BATTLEFIELD_BY_KEY: dict[str, dict[str, Any]] = {m["key"]: m for m in VERIFIED_BATTLEFIELDS}
@@ -148,29 +148,57 @@ def mask_to_maps_list(mask: int) -> list[str]:
     return [k for idx, k in enumerate(ALL_BASE_KEYS) if (m & (1 << idx))]
 
 
+def _strip_accents(s: str) -> str:
+    return (
+        s.replace("á", "a")
+        .replace("é", "e")
+        .replace("í", "i")
+        .replace("ó", "o")
+        .replace("ú", "u")
+        .replace("ü", "u")
+        .replace("ñ", "n")
+    )
+
+
 def normalize_preferred_map(raw: Any) -> str:
     """
-    Normalizes any single map selector (English/Russian name, base key, or `*_territory` key)
+    Normalizes any single map selector (English/Russian/Spanish name, base key, or `*_territory` key)
     into either `"random"` or one of the 16 canonical base keys (e.g. `"oasis"`, `"changban"`).
     """
     s = str(raw or "").strip().lower()
-    if not s or s in ("random", "any", "all", "auto", "случайная", "случайно", "любая", "все", "рандом", "0"):
+    if not s or s in (
+        "random", "any", "all", "auto",
+        "случайная", "случайно", "любая", "все", "рандом",
+        "aleatorio", "aleatoria", "todos", "todas", "cualquiera", "0",
+    ):
         return "random"
     base = s[:-10] if s.endswith("_territory") else s
     if base in BATTLEFIELD_BY_KEY:
         return base
     s_clean = s.replace("-", " ").replace("_", " ")
+    s_ascii = _strip_accents(s_clean)
     for m in VERIFIED_BATTLEFIELDS:
         k_clean = m["key"].replace("_", " ")
         ru = m["name_ru"].lower()
         en = m["name_en"].lower()
-        if s_clean in (k_clean, ru, en):
+        es = m["name_es"].lower()
+        es_ascii = _strip_accents(es)
+        if s_clean in (k_clean, ru, en, es) or s_ascii in (k_clean, en, es_ascii):
             return m["key"]
     for m in VERIFIED_BATTLEFIELDS:
         k_clean = m["key"].replace("_", " ")
         ru = m["name_ru"].lower()
         en = m["name_en"].lower()
-        if ru.startswith(s_clean) or en.startswith(s_clean) or k_clean.startswith(s_clean) or s_clean in ru or s_clean in en:
+        es_ascii = _strip_accents(m["name_es"].lower())
+        if (
+            ru.startswith(s_clean)
+            or en.startswith(s_clean)
+            or k_clean.startswith(s_clean)
+            or es_ascii.startswith(s_ascii)
+            or s_clean in ru
+            or s_clean in en
+            or s_ascii in es_ascii
+        ):
             return m["key"]
     return "random"
 
@@ -217,13 +245,21 @@ def normalize_preferred_maps(
 def map_display_name(map_key: str, lang: str = "ru") -> str:
     s = str(map_key or "").strip().lower()
     if not s or s == "random":
-        return "Случайная" if lang == "ru" else "Random"
+        if lang == "ru":
+            return "Случайная"
+        if lang == "es":
+            return "Aleatoria"
+        return "Random"
     is_terr = s.endswith("_territory")
     base = s[:-10] if is_terr else s
     info = BATTLEFIELD_BY_KEY.get(base)
     if not info:
         return map_key
-    return info["name_ru"] if lang == "ru" else info["name_en"]
+    if lang == "ru":
+        return info["name_ru"]
+    if lang == "es":
+        return info["name_es"]
+    return info["name_en"]
 
 
 def get_public_maps_payload() -> list[dict[str, Any]]:
@@ -247,6 +283,7 @@ def get_public_maps_payload() -> list[dict[str, Any]]:
                 "bit": idx,
                 "name_ru": m["name_ru"],
                 "name_en": m["name_en"],
+                "name_es": m["name_es"],
                 "hidden_unlock": bool(m["hidden_unlock"]),
                 "modes": modes,
             }

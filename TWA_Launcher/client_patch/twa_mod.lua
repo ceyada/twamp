@@ -1,29 +1,29 @@
--- Total War: Arena — Open Multiplayer In-Game Mode & Multi-Map Filter (`twa_mod.lua` v1.6)
+-- Total War: Arena — Open Multiplayer In-Game Mode & Multi-Map Filter (`twa_mod.lua` v1.7)
 -- Runs inside frontend_scripted.lua's Lua 5.1 environment via `twa_mod.dll`.
 -- Provides:
 --   1. Live Mode Checkboxes (`Territory` / `Classic`) next to PLAY
 --   2. Native `[ MAPS: All (16) v ]` button that opens a full in-game 16-map checkbox submenu
---      (All 16 / Hidden 4 ★ / Individual map checkboxes / Done)
+--      (All 16 / New 4 / Individual map checkboxes / Done)
 --   3. Compact 4-hex bitmask sync via `/v2/rpc/queue_modes?unwrap` (works with server intersection matchmaking!)
---   4. Live Online & Queue status indicator, auto-localized RU / EN
+--   4. Live Online & Queue status indicator, auto-localized RU / EN / ES
 
 local CANONICAL_MAPS = {
-  {key = "rubicon",             bit = 0,  ru = "Рубикон",          en = "Rubicon",         hidden = false},
-  {key = "oasis",               bit = 1,  ru = "Оазис (нов.)",     en = "Oasis (new)",     hidden = true},
-  {key = "changban",            bit = 2,  ru = "Чанбань (нов.)",   en = "Changban (new)",  hidden = true},
-  {key = "vesuvius",            bit = 3,  ru = "Везувий (нов.)",   en = "Vesuvius (new)",  hidden = true},
-  {key = "mycale",              bit = 4,  ru = "Микале (нов.)",    en = "Mycale (new)",    hidden = true},
-  {key = "salernum",            bit = 5,  ru = "Салернум",         en = "Salernum",        hidden = false},
-  {key = "alps",                bit = 6,  ru = "Альпы",            en = "Alps",            hidden = false},
-  {key = "thermopylae",         bit = 7,  ru = "Фермопилы",        en = "Thermopylae",     hidden = false},
-  {key = "marathon",            bit = 8,  ru = "Марафон",          en = "Marathon",        hidden = false},
-  {key = "teutoburg_forest",    bit = 9,  ru = "Тевтобург",        en = "Teutoburg",       hidden = false},
-  {key = "capitoline_hill",     bit = 10, ru = "Капитолий",        en = "Capitoline",      hidden = false},
-  {key = "capua",               bit = 11, ru = "Капуя",            en = "Capua",           hidden = false},
-  {key = "gergovia",            bit = 12, ru = "Герговия",         en = "Gergovia",        hidden = false},
-  {key = "germania",            bit = 13, ru = "Германия",         en = "Germania",        hidden = false},
-  {key = "hadrians_wall",       bit = 14, ru = "Вал Адриана",      en = "Hadrian's Wall",  hidden = false},
-  {key = "passage_of_augustus", bit = 15, ru = "Перевал Августа",  en = "Passage of Aug.", hidden = false},
+  {key = "rubicon",             bit = 0,  ru = "Рубикон",          en = "Rubicon",         es = "Rubicón",          hidden = false},
+  {key = "oasis",               bit = 1,  ru = "Оазис (нов.)",     en = "Oasis (new)",     es = "Oasis (nuevo)",    hidden = true},
+  {key = "changban",            bit = 2,  ru = "Чанбань (нов.)",   en = "Changban (new)",  es = "Changban (nuevo)", hidden = true},
+  {key = "vesuvius",            bit = 3,  ru = "Везувий (нов.)",   en = "Vesuvius (new)",  es = "Vesubio (nuevo)",  hidden = true},
+  {key = "mycale",              bit = 4,  ru = "Микале (нов.)",    en = "Mycale (new)",    es = "Mícala (nuevo)",   hidden = true},
+  {key = "salernum",            bit = 5,  ru = "Салернум",         en = "Salernum",        es = "Salerno",          hidden = false},
+  {key = "alps",                bit = 6,  ru = "Альпы",            en = "Alps",            es = "Alpes",            hidden = false},
+  {key = "thermopylae",         bit = 7,  ru = "Фермопилы",        en = "Thermopylae",     es = "Termópilas",       hidden = false},
+  {key = "marathon",            bit = 8,  ru = "Марафон",          en = "Marathon",        es = "Maratón",          hidden = false},
+  {key = "teutoburg_forest",    bit = 9,  ru = "Тевтобург",        en = "Teutoburg",       es = "Teutoburgo",       hidden = false},
+  {key = "capitoline_hill",     bit = 10, ru = "Капитолий",        en = "Capitoline",      es = "Capitolio",        hidden = false},
+  {key = "capua",               bit = 11, ru = "Капуя",            en = "Capua",           es = "Capua",            hidden = false},
+  {key = "gergovia",            bit = 12, ru = "Герговия",         en = "Gergovia",        es = "Gergovia",         hidden = false},
+  {key = "germania",            bit = 13, ru = "Германия",         en = "Germania",        es = "Germania",         hidden = false},
+  {key = "hadrians_wall",       bit = 14, ru = "Вал Адриана",      en = "Hadrian's Wall",  es = "Muro de Adriano",  hidden = false},
+  {key = "passage_of_augustus", bit = 15, ru = "Перевал Августа",  en = "Passage of Aug.", es = "Paso de Augusto",  hidden = false},
 }
 
 local ALL_MASK = 65535 -- 0xFFFF (16 maps)
@@ -65,32 +65,52 @@ local function fmt_hex_mask(mask)
   return string.format("%04x", m)
 end
 
-local function detect_ru()
-  if not m_root then return false end
+local function detect_lang()
+  if not m_root then return "en" end
   local top = m_root:Find("top_frame")
-  for _, cname in ipairs({"play_button", "armies_tab"}) do
+  for _, cname in ipairs({"play_button", "armies_tab", "shop_tab", "replays_tab"}) do
     local c = top and UIComponent(top):Find(cname)
     if c then
       local ok, txt = pcall(function() return UIComponent(c):GetStateText() end)
-      if ok and type(txt) == "string" and (txt:find("\208") or txt:find("\209")) then
-        return true
+      if ok and type(txt) == "string" and txt ~= "" then
+        if txt:find("\208") or txt:find("\209") then
+          return "ru"
+        end
+        local up = txt:upper()
+        if up:find("JUGAR") or up:find("EJERC") or up:find("TIENDA") or up:find("REPETIC") or txt:find("\195") then
+          return "es"
+        end
       end
     end
   end
-  return false
+  return "en"
 end
 
-local function is_ru()
-  if twa_lang_ru == nil then
-    local ok, res = pcall(detect_ru)
-    twa_lang_ru = (ok and res) and true or false
+local function get_lang()
+  if not twa_lang_code then
+    local ok, res = pcall(detect_lang)
+    twa_lang_code = (ok and type(res) == "string") and res or "en"
   end
-  return twa_lang_ru
+  return twa_lang_code
+end
+
+local function tr(ru_s, en_s, es_s)
+  local l = get_lang()
+  if l == "ru" then return ru_s end
+  if l == "es" then return es_s end
+  return en_s
+end
+
+local function map_label(entry)
+  local l = get_lang()
+  if l == "ru" then return entry.ru end
+  if l == "es" then return entry.es end
+  return entry.en
 end
 
 local function map_short_name(entry)
-  local raw = is_ru() and entry.ru or entry.en
-  return raw:gsub(" %(нов%.%)$", ""):gsub(" %(new%)$", "")
+  local raw = map_label(entry)
+  return raw:gsub(" %(нов%.%)$", ""):gsub(" %(new%)$", ""):gsub(" %(nuevo%)$", "")
 end
 
 local function count_matches(body, pattern)
@@ -110,11 +130,20 @@ local function queue_text(body)
   local online = tonumber(body:match('"online":(%d+)'))
   local territory, annihilation = count_matches(body, '"mode":"territory"'), count_matches(body, '"mode":"annihilation"')
   local modes = body:match('"modes":(%b{})') or ""
-  if is_ru() then
+  local l = get_lang()
+  if l == "ru" then
     local text = string.format("%d в очереди", players)
     if online then text = string.format("%d онлайн, ", online) .. text end
     local tip = string.format(
       "Боёв идёт: %d\nТерритория (респавн): %d в очереди, %d боёв\nКлассика (1 жизнь): %d в очереди, %d боёв",
+      territory + annihilation, queued_in(modes, "territory"), territory, queued_in(modes, "annihilation"), annihilation
+    )
+    return text, tip
+  elseif l == "es" then
+    local text = string.format("%d en cola", players)
+    if online then text = string.format("%d en línea, ", online) .. text end
+    local tip = string.format(
+      "Batallas activas: %d\nTerritorio (reaparición): %d en cola, %d batallas\nClásico (1 vida): %d en cola, %d batallas",
       territory + annihilation, queued_in(modes, "territory"), territory, queued_in(modes, "annihilation"), annihilation
     )
     return text, tip
@@ -195,12 +224,12 @@ end
 -- Battle Mode checkboxes (`Territory` / `Classic`)
 TWA_TABS_END, TWA_BOX_STEP, TWA_PLAY_GAP, TWA_BOX_Y, TWA_BOX_Y_LOW = 640, 152, 8, 5, 48
 local MODES = {
-  {"territory", "Территория", "Territory"},
-  {"annihilation", "Классика", "Classic"},
+  {"territory", "Территория", "Territory", "Territorio"},
+  {"annihilation", "Классика", "Classic", "Clásico"},
 }
 
 local function mode_display(mode_entry)
-  return is_ru() and mode_entry[2] or mode_entry[3]
+  return tr(mode_entry[2], mode_entry[3], mode_entry[4])
 end
 
 local function checkboxes()
@@ -222,13 +251,17 @@ local function checkboxes()
     lbl:Resize(118, 36)
     lbl:SetInteractive(false)
     if mode[1] == "territory" then
-      box:SetTooltipText(is_ru()
-        and "Режим «Территория» (респавн отрядов и захват точек). Работает в PvP и против ИИ."
-        or "Territory mode (unit respawn & capture points). Works in PvP and vs AI.")
+      box:SetTooltipText(tr(
+        "Режим «Территория» (респавн отрядов и захват точек). Работает в PvP и против ИИ.",
+        "Territory mode (unit respawn & capture points). Works in PvP and vs AI.",
+        "Modo Territorio (reaparición de unidades y captura de puntos). Funciona en PvP y contra IA."
+      ))
     else
-      box:SetTooltipText(is_ru()
-        and "Режим «Классика» (1 жизнь, захват вражеской базы). Работает в PvP и против ИИ."
-        or "Classic mode (1 life, capture enemy base). Works in PvP and vs AI.")
+      box:SetTooltipText(tr(
+        "Режим «Классика» (1 жизнь, захват вражеской базы). Работает в PvP и против ИИ.",
+        "Classic mode (1 life, capture enemy base). Works in PvP and vs AI.",
+        "Modo Clásico (1 vida, captura de base enemiga). Funciona en PvP y contra IA."
+      ))
     end
   end
   return twa_boxes
@@ -244,7 +277,7 @@ local function set_box_checked(box, on, locked)
   box:SetDisabled(locked)
 end
 
--- Map Filter Toggle Button (`[ КАРТЫ: ВСЕ (16) v ]`)
+-- Map Filter Toggle Button (`[ MAPS: All (16) v ]`)
 local function map_button_caption()
   local en_mask = twa_enabled_mask or ALL_MASK
   local eff = mask_and(twa_selected_mask or ALL_MASK, en_mask)
@@ -253,27 +286,37 @@ local function map_button_caption()
   local tot_cnt = popcount(en_mask)
   local arrow = twa_map_panel_open and " ▲" or " ▼"
   if sel_cnt >= tot_cnt then
-    return (is_ru() and string.format("Карты: Все (%d)", tot_cnt) or string.format("Maps: All (%d)", tot_cnt)) .. arrow
+    return tr(
+      string.format("Карты: Все (%d)", tot_cnt),
+      string.format("Maps: All (%d)", tot_cnt),
+      string.format("Mapas: Todos (%d)", tot_cnt)
+    ) .. arrow
   elseif sel_cnt == 1 then
     for _, entry in ipairs(CANONICAL_MAPS) do
       if has_bit(eff, entry.bit) then
-        local prefix = is_ru() and "Карта: " or "Map: "
+        local prefix = tr("Карта: ", "Map: ", "Mapa: ")
         return prefix .. map_short_name(entry) .. arrow
       end
     end
   end
-  return (is_ru() and string.format("Карты: %d / %d", sel_cnt, tot_cnt) or string.format("Maps: %d / %d", sel_cnt, tot_cnt)) .. arrow
+  return tr(
+    string.format("Карты: %d / %d", sel_cnt, tot_cnt),
+    string.format("Maps: %d / %d", sel_cnt, tot_cnt),
+    string.format("Mapas: %d / %d", sel_cnt, tot_cnt)
+  ) .. arrow
 end
 
 local function map_button()
   if not twa_map_btn then
-    twa_map_btn = make_basic_btn("twa_map_btn", 224, 30, 100)
+    twa_map_btn = make_basic_btn("twa_map_btn", 232, 30, 100)
     twa_log("twa map selector button created")
   end
   set_basic_btn_text(twa_map_btn, "map_btn", map_button_caption(), twa_boxes_locked)
-  twa_map_btn:SetTooltipText(is_ru()
-    and "Открыть фильтр карт: выберите галочками все 16 карт или только любимые (вкл. Оазис, Чанбань, Везувий, Микале).\nСервер подбирает бои строго с учётом ваших галочек!"
-    or "Open Map Filter: tick all 16 maps or any subset (incl. Oasis, Changban, Vesuvius, Mycale).\nServer matchmaking intersects players' chosen modes & maps!")
+  twa_map_btn:SetTooltipText(tr(
+    "Открыть фильтр карт: выберите галочками все 16 карт или только любимые (вкл. Оазис, Чанбань, Везувий, Микале).\nСервер подбирает бои строго с учётом ваших галочек!",
+    "Open Map Filter: tick all 16 maps or any subset (incl. Oasis, Changban, Vesuvius, Mycale).\nServer matchmaking intersects players' chosen modes & maps!",
+    "Abrir filtro de mapas: marca los 16 mapas o tus favoritos (incl. Oasis, Changban, Vesubio, Mícala).\n¡El emparejamiento del servidor respeta tus mapas y modos elegidos!"
+  ))
   return twa_map_btn
 end
 
@@ -317,20 +360,28 @@ local function ensure_map_submenu()
   end
   -- Refresh localized texts
   local tot = popcount(twa_enabled_mask or ALL_MASK)
-  set_basic_btn_text(twa_btn_all, "btn_all", is_ru() and string.format("Все (%d)", tot) or string.format("All (%d)", tot), false)
-  set_basic_btn_text(twa_btn_hidden, "btn_hid", is_ru() and "Новые (4)" or "New (4)", false)
-  set_basic_btn_text(twa_btn_close, "btn_cls", is_ru() and "Готово" or "Done", false)
+  set_basic_btn_text(twa_btn_all, "btn_all", tr(string.format("Все (%d)", tot), string.format("All (%d)", tot), string.format("Todos (%d)", tot)), false)
+  set_basic_btn_text(twa_btn_hidden, "btn_hid", tr("Новые (4)", "New (4)", "Nuevos (4)"), false)
+  set_basic_btn_text(twa_btn_close, "btn_cls", tr("Готово", "Done", "Listo"), false)
 
   local en_mask = twa_enabled_mask or ALL_MASK
   for _, entry in ipairs(CANONICAL_MAPS) do
     local c = twa_map_chks[entry.bit]
     if c then
-      local txt = is_ru() and entry.ru or entry.en
-      UIComponent(c:Find("label_tx")):SetStateText(txt)
+      UIComponent(c:Find("label_tx")):SetStateText(map_label(entry))
       local allowed = has_bit(en_mask, entry.bit)
+      local sname = map_short_name(entry)
       c:SetTooltipText(allowed
-        and (is_ru() and ("Включить карту «" .. map_short_name(entry) .. "» в поиск боя") or ("Include " .. map_short_name(entry) .. " in matchmaking"))
-        or (is_ru() and "Отключена администратором сервера" or "Disabled by server admin"))
+        and tr(
+          "Включить карту «" .. sname .. "» в поиск боя",
+          "Include " .. sname .. " in matchmaking",
+          "Incluir «" .. sname .. "» en la búsqueda de batalla"
+        )
+        or tr(
+          "Отключена администратором сервера",
+          "Disabled by server admin",
+          "Desactivado por el administrador del servidor"
+        ))
     end
   end
 end
@@ -469,7 +520,6 @@ local function read_submenu_mask()
     end
   end
   if m == 0 then
-    -- Prevent unchecking the very last map: keep previous selection ticked!
     apply_mask_to_submenu_checks()
     return twa_selected_mask or en_mask, false
   end
@@ -490,7 +540,6 @@ local function sync_prefs()
   local srv_mask = parse_hex_mask(reply:match('"mask":"([0-9a-fA-F]+)"'), ALL_MASK)
   local server = prefs_json(function(mode) return reply:find('"' .. mode .. '"') ~= nil end, srv_mask)
 
-  -- Check if user just toggled any map checkbox inside the open submenu
   local cur_mask, map_changed = read_submenu_mask()
   if map_changed then
     send_current_prefs()
@@ -550,7 +599,6 @@ local function box_texts(body)
   end
 end
 
--- Button Click Actions (debounced so ComponentLClickUp + fast state poller never double-fire!)
 local function can_fire_btn(key)
   local now_t = os and os.clock and os.clock() or 0
   local prev = twa_btn_last_fire[key] or 0
@@ -627,9 +675,12 @@ function twa_on_component_click(context)
 end
 
 local function tick()
-  if twa_lang_ru == false then
-    local ok, r = pcall(detect_ru)
-    if ok and r then twa_lang_ru = true twa_btn_texts = {} end
+  if twa_lang_code == nil or twa_lang_code == "en" then
+    local ok, r = pcall(detect_lang)
+    if ok and (r == "ru" or r == "es") and r ~= twa_lang_code then
+      twa_lang_code = r
+      twa_btn_texts = {}
+    end
   end
   local body = m_root and twa_status() or ""
   local text, tooltip = queue_text(body)
@@ -690,7 +741,7 @@ function twa_fast_tick()
 end
 
 twa_boxes_locked, twa_modes_shown = nil, nil
-twa_lang_ru = nil
+twa_lang_code = nil
 twa_map_panel_open = false
 twa_btn_down = {}
 twa_btn_last_fire = {}
@@ -718,5 +769,5 @@ if Timers and Timers.register_repeating then
     Timers.register_repeating("twa_timer_fast", 100)
     twa_timer_fast_on = true
   end
-  twa_log("twa_mod.lua v1.6 loaded, m_root " .. tostring(m_root))
+  twa_log("twa_mod.lua v1.7 loaded (RU/EN/ES), m_root " .. tostring(m_root))
 end

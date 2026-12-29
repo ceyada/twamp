@@ -135,9 +135,14 @@
       await window.loadLogs();
       await loadAudit();
     } else if (tab === 'system') {
-      const [dash, mnt] = await Promise.all([api('/api/admin2/dashboard'), api('/api/admin2/maintenance')]);
+      const [dash, mnt, upd] = await Promise.all([
+        api('/api/admin2/dashboard'),
+        api('/api/admin2/maintenance'),
+        api('/api/admin2/updates'),
+      ]);
       renderSystemTab(dash);
       renderMaintenanceCard(mnt);
+      renderUpdatesCard(upd);
     }
   }
 
@@ -1337,6 +1342,79 @@
       renderMaintenanceCard({ maintenance: (await api('/api/admin2/maintenance')).maintenance, storage: r.storage });
       const n = (r.report && r.report.total_deleted) || 0;
       toast(`Очистка завершена! Удалено записей: ${n}`);
+    } catch (e) { toast(e.message, 'err'); }
+  };
+
+  function renderUpdatesCard(u) {
+    if (!u) return;
+    const cfg = u.config || {};
+    $('updRepo').value = cfg.repo || 'ceyada/twamp';
+    $('updInterval').value = cfg.check_interval_minutes ?? 60;
+    $('updAutoCheck').checked = cfg.auto_check_enabled !== false;
+    $('updAutoInstall').checked = !!cfg.auto_install_enabled;
+    $('updWaitBattles').checked = cfg.wait_for_empty_battles !== false;
+
+    const badge = $('updBadge');
+    const latest = u.latest || null;
+    if (u.update_available && latest) {
+      badge.textContent = `Доступно ${latest.tag}`;
+      badge.className = 'badge warn';
+      $('btnApplyUpdate').className = 'btn primary';
+    } else if (u.last_error) {
+      badge.textContent = u.last_error;
+      badge.className = 'badge err';
+      $('btnApplyUpdate').className = 'btn ghost';
+    } else {
+      badge.textContent = `${u.current_version || 'v1.7.0'} (актуально)`;
+      badge.className = 'badge ok';
+      $('btnApplyUpdate').className = 'btn ghost';
+    }
+
+    const rows = [
+      ['Текущая версия сервера', u.current_version || '—'],
+      ['Последний релиз GitHub', latest ? `${latest.tag} (${latest.published_at ? latest.published_at.slice(0, 10) : ''})` : 'Ещё не проверялось'],
+      ['Режим обновления', u.install_mode === 'git' ? `Git (${u.git_root || 'repo'})` : 'Архив GitHub (tarball)'],
+      ['Последняя проверка', u.last_check_at ? fmtTime(u.last_check_at) : '—'],
+    ];
+    $('updInfoBox').innerHTML = rows.map(([k, v]) => `<div class="kv"><span class="muted">${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
+    $('updNotesBox').textContent = latest && latest.body ? latest.body.slice(0, 600) : (u.last_error || '');
+  }
+
+  window.saveUpdatesSettings = async function () {
+    const body = {
+      repo: ($('updRepo').value || 'ceyada/twamp').trim(),
+      check_interval_minutes: Number($('updInterval').value || 60),
+      auto_check_enabled: $('updAutoCheck').checked,
+      auto_install_enabled: $('updAutoInstall').checked,
+      wait_for_empty_battles: $('updWaitBattles').checked,
+    };
+    try {
+      const r = await api('/api/admin2/updates/config', { method: 'POST', body });
+      renderUpdatesCard(r);
+      toast('Настройки обновлений GitHub сохранены!');
+    } catch (e) { toast(e.message, 'err'); }
+  };
+
+  window.checkUpdatesNow = async function () {
+    try {
+      const r = await api('/api/admin2/updates/check', { method: 'POST', body: {} });
+      renderUpdatesCard(r);
+      if (r.update_available && r.latest) {
+        toast(`Найдено обновление: ${r.latest.tag}!`);
+      } else if (r.last_error) {
+        toast(`Ошибка проверки: ${r.last_error}`, 'err');
+      } else {
+        toast('Установлена актуальная версия сервера.');
+      }
+    } catch (e) { toast(e.message, 'err'); }
+  };
+
+  window.applyUpdateNow = async function () {
+    if (!confirm('Загрузить и установить последнее обновление с GitHub и перезапустить сервер?')) return;
+    try {
+      const r = await api('/api/admin2/updates/apply', { method: 'POST', body: { force: false } });
+      renderUpdatesCard(r);
+      toast(r.message || 'Обновление применено!');
     } catch (e) { toast(e.message, 'err'); }
   };
 

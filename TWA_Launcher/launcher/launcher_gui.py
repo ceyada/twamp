@@ -64,6 +64,12 @@ from launcher.paths import (
     save_sessions,
 )
 from launcher.process_manager import launch_arena_client, sync_server_mods
+from launcher.updater import (
+    APP_VERSION,
+    DEFAULT_GITHUB_REPO,
+    check_github_release,
+    download_and_install_launcher_update,
+)
 
 # Imperial Obsidian & Burnished Gold Palette
 BG_DARK = "#0c0f15"
@@ -83,22 +89,22 @@ BORDER = "#2a3244"
 AUTO_REFRESH_CHOICES = (0, 10, 15, 20, 30, 60)
 
 DEFAULT_BATTLE_MAPS: list[dict] = [
-    {"key": "rubicon", "name_ru": "Рубикон", "name_en": "Rubicon", "hidden_unlock": False},
-    {"key": "oasis", "name_ru": "Оазис", "name_en": "Oasis", "hidden_unlock": True},
-    {"key": "changban", "name_ru": "Чанбань", "name_en": "Changban", "hidden_unlock": True},
-    {"key": "vesuvius", "name_ru": "Везувий", "name_en": "Vesuvius", "hidden_unlock": True},
-    {"key": "mycale", "name_ru": "Микале", "name_en": "Mycale", "hidden_unlock": True},
-    {"key": "salernum", "name_ru": "Салернум", "name_en": "Salernum", "hidden_unlock": False},
-    {"key": "alps", "name_ru": "Альпы", "name_en": "Alps", "hidden_unlock": False},
-    {"key": "thermopylae", "name_ru": "Фермопилы", "name_en": "Thermopylae", "hidden_unlock": False},
-    {"key": "marathon", "name_ru": "Марафон", "name_en": "Marathon", "hidden_unlock": False},
-    {"key": "teutoburg_forest", "name_ru": "Тевтобургский лес", "name_en": "Teutoburg Forest", "hidden_unlock": False},
-    {"key": "capitoline_hill", "name_ru": "Капитолийский холм", "name_en": "Capitoline Hill", "hidden_unlock": False},
-    {"key": "capua", "name_ru": "Капуя", "name_en": "Capua", "hidden_unlock": False},
-    {"key": "gergovia", "name_ru": "Герговия", "name_en": "Gergovia", "hidden_unlock": False},
-    {"key": "germania", "name_ru": "Германия", "name_en": "Germania", "hidden_unlock": False},
-    {"key": "hadrians_wall", "name_ru": "Вал Адриана", "name_en": "Hadrian's Wall", "hidden_unlock": False},
-    {"key": "passage_of_augustus", "name_ru": "Перевал Августа", "name_en": "Passage of Augustus", "hidden_unlock": False},
+    {"key": "rubicon", "name_ru": "Рубикон", "name_en": "Rubicon", "name_es": "Rubicón", "hidden_unlock": False},
+    {"key": "oasis", "name_ru": "Оазис", "name_en": "Oasis", "name_es": "Oasis", "hidden_unlock": True},
+    {"key": "changban", "name_ru": "Чанбань", "name_en": "Changban", "name_es": "Changban", "hidden_unlock": True},
+    {"key": "vesuvius", "name_ru": "Везувий", "name_en": "Vesuvius", "name_es": "Vesubio", "hidden_unlock": True},
+    {"key": "mycale", "name_ru": "Микале", "name_en": "Mycale", "name_es": "Mícala", "hidden_unlock": True},
+    {"key": "salernum", "name_ru": "Салернум", "name_en": "Salernum", "name_es": "Salerno", "hidden_unlock": False},
+    {"key": "alps", "name_ru": "Альпы", "name_en": "Alps", "name_es": "Alpes", "hidden_unlock": False},
+    {"key": "thermopylae", "name_ru": "Фермопилы", "name_en": "Thermopylae", "name_es": "Termópilas", "hidden_unlock": False},
+    {"key": "marathon", "name_ru": "Марафон", "name_en": "Marathon", "name_es": "Maratón", "hidden_unlock": False},
+    {"key": "teutoburg_forest", "name_ru": "Тевтобургский лес", "name_en": "Teutoburg Forest", "name_es": "Bosque de Teutoburgo", "hidden_unlock": False},
+    {"key": "capitoline_hill", "name_ru": "Капитолийский холм", "name_en": "Capitoline Hill", "name_es": "Colina Capitolina", "hidden_unlock": False},
+    {"key": "capua", "name_ru": "Капуя", "name_en": "Capua", "name_es": "Capua", "hidden_unlock": False},
+    {"key": "gergovia", "name_ru": "Герговия", "name_en": "Gergovia", "name_es": "Gergovia", "hidden_unlock": False},
+    {"key": "germania", "name_ru": "Германия", "name_en": "Germania", "name_es": "Germania", "hidden_unlock": False},
+    {"key": "hadrians_wall", "name_ru": "Вал Адриана", "name_en": "Hadrian's Wall", "name_es": "Muro de Adriano", "hidden_unlock": False},
+    {"key": "passage_of_augustus", "name_ru": "Перевал Августа", "name_en": "Passage of Augustus", "name_es": "Paso de Augusto", "hidden_unlock": False},
 ]
 
 MODE_PRESETS: list[tuple[str, list[str], str]] = [
@@ -186,7 +192,7 @@ class TWALauncherApp:
             legacy_m = str(self.cfg.get("preferred_map") or "random")
             self.pref_maps_selected = [legacy_m] if legacy_m in all_def_keys else list(all_def_keys)
 
-        # Safe periodic auto-refresh & beacon state
+        # Safe periodic auto-refresh, beacon & GitHub updater state
         self._auto_timer_id: str | None = None
         self._refresh_in_flight: int = 0
         self._beacon_scanning: bool = False
@@ -194,6 +200,11 @@ class TWALauncherApp:
         self._is_launching: bool = False
         self._closed: bool = False
         self._last_refresh_ts: str = ""
+
+        self.auto_check_updates_var = tk.BooleanVar(value=bool(self.cfg.get("auto_check_updates", True)))
+        self.auto_download_updates_var = tk.BooleanVar(value=bool(self.cfg.get("auto_download_updates", False)))
+        self._update_info: dict | None = None
+        self._update_busy: bool = False
 
         self._configure_ttk_styles()
         self._build_header()
@@ -213,6 +224,8 @@ class TWALauncherApp:
         self._select_initial_server()
         self._refresh_active_list(manual=True)
         self._schedule_auto_refresh()
+        if self.auto_check_updates_var.get():
+            self.root.after(1200, lambda: self._check_github_updates_async(startup=True))
 
     def _t(self, key: str, **kwargs) -> str:
         return t(self.lang, key, **kwargs)
@@ -290,19 +303,33 @@ class TWALauncherApp:
 
         right = tk.Frame(h_in, bg=BG_PANEL)
         right.pack(side="right", pady=4)
+        self._hdr_right = right
+
+        self.update_pill = tk.Button(
+            right, command=self._on_update_pill_clicked,
+            bg="#1b3a29", fg=OK_GREEN, activebackground="#245038", activeforeground="#fff",
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=6, cursor="hand2"
+        )
+        # Hidden until a newer GitHub release is detected!
 
         lang_wrap = tk.Frame(right, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1)
         lang_wrap.pack(side="left", padx=(0, 10))
+        self._lang_wrap = lang_wrap
         self.btn_lang_ru = tk.Button(
             lang_wrap, text="RU", command=lambda: self._set_ui_lang("ru"),
-            relief="flat", font=("Segoe UI", 9, "bold"), padx=9, pady=5, cursor="hand2"
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=8, pady=5, cursor="hand2"
         )
         self.btn_lang_ru.pack(side="left")
         self.btn_lang_en = tk.Button(
             lang_wrap, text="EN", command=lambda: self._set_ui_lang("en"),
-            relief="flat", font=("Segoe UI", 9, "bold"), padx=9, pady=5, cursor="hand2"
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=8, pady=5, cursor="hand2"
         )
         self.btn_lang_en.pack(side="left")
+        self.btn_lang_es = tk.Button(
+            lang_wrap, text="ES", command=lambda: self._set_ui_lang("es"),
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=8, pady=5, cursor="hand2"
+        )
+        self.btn_lang_es.pack(side="left")
 
         self.glang_pill = tk.Button(
             right, command=lambda: self._switch_page("client"),
@@ -687,14 +714,19 @@ class TWALauncherApp:
         gl_row.pack(fill="x")
         self.btn_glang_ru = tk.Button(
             gl_row, command=lambda: self._set_game_lang("ru"),
-            relief="flat", font=("Segoe UI", 10, "bold"), padx=16, pady=6, cursor="hand2"
+            relief="flat", font=("Segoe UI", 10, "bold"), padx=14, pady=6, cursor="hand2"
         )
-        self.btn_glang_ru.pack(side="left", padx=(0, 8))
+        self.btn_glang_ru.pack(side="left", padx=(0, 6))
         self.btn_glang_en = tk.Button(
             gl_row, command=lambda: self._set_game_lang("en"),
-            relief="flat", font=("Segoe UI", 10, "bold"), padx=16, pady=6, cursor="hand2"
+            relief="flat", font=("Segoe UI", 10, "bold"), padx=14, pady=6, cursor="hand2"
         )
-        self.btn_glang_en.pack(side="left", padx=(0, 16))
+        self.btn_glang_en.pack(side="left", padx=(0, 6))
+        self.btn_glang_es = tk.Button(
+            gl_row, command=lambda: self._set_game_lang("es"),
+            relief="flat", font=("Segoe UI", 10, "bold"), padx=14, pady=6, cursor="hand2"
+        )
+        self.btn_glang_es.pack(side="left", padx=(0, 14))
 
         self.btn_glang_import = tk.Button(
             gl_row, command=self._import_custom_ru_pack,
@@ -711,6 +743,57 @@ class TWALauncherApp:
 
         self.glang_status_lbl = tk.Label(cl_in, font=("Segoe UI", 9), bg=BG_PANEL, fg=OK_GREEN, anchor="w")
         self.glang_status_lbl.pack(fill="x", pady=(6, 0))
+
+        # Card 2.5: GitHub Releases Auto-Updater
+        c_upd = tk.Frame(parent, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
+        c_upd.pack(fill="x", pady=(0, 10))
+        cu_in = tk.Frame(c_upd, bg=BG_PANEL)
+        cu_in.pack(fill="x", padx=18, pady=10)
+
+        cu_top = tk.Frame(cu_in, bg=BG_PANEL)
+        cu_top.pack(fill="x")
+        self.upd_title_lbl = tk.Label(cu_top, font=("Segoe UI", 11, "bold"), bg=BG_PANEL, fg=GOLD)
+        self.upd_title_lbl.pack(side="left")
+        self.upd_ver_lbl = tk.Label(cu_top, font=("Segoe UI", 9, "bold"), bg=BG_PANEL, fg=TEXT_MUTED)
+        self.upd_ver_lbl.pack(side="right")
+
+        cu_chks = tk.Frame(cu_in, bg=BG_PANEL)
+        cu_chks.pack(fill="x", pady=(4, 6))
+        self.chk_upd_auto_check = tk.Checkbutton(
+            cu_chks, variable=self.auto_check_updates_var, command=self._save_updater_prefs,
+            bg=BG_PANEL, fg=TEXT_MAIN, selectcolor=BG_INPUT, activebackground=BG_PANEL, activeforeground="#fff",
+            font=("Segoe UI", 9), anchor="w", cursor="hand2", bd=0, highlightthickness=0
+        )
+        self.chk_upd_auto_check.pack(side="left", padx=(0, 18))
+        self.chk_upd_auto_dl = tk.Checkbutton(
+            cu_chks, variable=self.auto_download_updates_var, command=self._save_updater_prefs,
+            bg=BG_PANEL, fg=TEXT_MAIN, selectcolor=BG_INPUT, activebackground=BG_PANEL, activeforeground="#fff",
+            font=("Segoe UI", 9), anchor="w", cursor="hand2", bd=0, highlightthickness=0
+        )
+        self.chk_upd_auto_dl.pack(side="left")
+
+        cu_bot = tk.Frame(cu_in, bg=BG_PANEL)
+        cu_bot.pack(fill="x")
+        self.btn_upd_check = tk.Button(
+            cu_bot, command=lambda: self._check_github_updates_async(startup=False),
+            bg=BG_CARD, fg=GOLD_LIGHT, activebackground=BG_HOVER, activeforeground="#fff",
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=5, cursor="hand2"
+        )
+        self.btn_upd_check.pack(side="left", padx=(0, 8))
+        self.btn_upd_install = tk.Button(
+            cu_bot, command=self._install_github_update_now,
+            bg="#1b3a29", fg=OK_GREEN, activebackground="#245038", activeforeground="#fff",
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=5, cursor="hand2", state="disabled"
+        )
+        self.btn_upd_install.pack(side="left", padx=(0, 8))
+        self.btn_upd_gh = tk.Button(
+            cu_bot, command=self._open_github_releases_page,
+            bg=BG_CARD, fg=TEXT_MUTED, activebackground=BG_HOVER, activeforeground="#fff",
+            relief="flat", font=("Segoe UI", 9), padx=10, pady=5, cursor="hand2"
+        )
+        self.btn_upd_gh.pack(side="left", padx=(0, 12))
+        self.upd_status_lbl = tk.Label(cu_bot, font=("Segoe UI", 9), bg=BG_PANEL, fg=TEXT_MUTED, anchor="w")
+        self.upd_status_lbl.pack(side="left", fill="x", expand=True)
 
         # Card 3: Server Mods
         c2 = tk.Frame(parent, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
@@ -772,12 +855,11 @@ class TWALauncherApp:
         self.root.title(self._t("app_title_launcher"))
         self.hdr_sub_lbl.config(text=self._t("subtitle_launcher"))
 
-        if self.lang == "ru":
-            self.btn_lang_ru.config(bg=GOLD, fg="#12100a")
-            self.btn_lang_en.config(bg=BG_CARD, fg=TEXT_MUTED)
-        else:
-            self.btn_lang_ru.config(bg=BG_CARD, fg=TEXT_MUTED)
-            self.btn_lang_en.config(bg=GOLD, fg="#12100a")
+        for code, btn in (("ru", self.btn_lang_ru), ("en", self.btn_lang_en), ("es", self.btn_lang_es)):
+            if self.lang == code:
+                btn.config(bg=GOLD, fg="#12100a")
+            else:
+                btn.config(bg=BG_CARD, fg=TEXT_MUTED)
 
         self.nav_btns["servers"].config(text=self._t("nav_servers"))
         self.nav_btns["account"].config(text=self._t("nav_account"))
@@ -824,8 +906,18 @@ class TWALauncherApp:
         self.glang_desc_lbl.config(text=self._t("glang_desc"))
         self.btn_glang_ru.config(text=self._t("glang_ru_btn"))
         self.btn_glang_en.config(text=self._t("glang_en_btn"))
+        self.btn_glang_es.config(text=self._t("glang_es_btn"))
         self.btn_glang_import.config(text=self._t("glang_import_btn"))
         self.btn_glang_reset.config(text=self._t("glang_reset_btn"))
+
+        self.upd_title_lbl.config(text=self._t("upd_title"))
+        self.upd_ver_lbl.config(text=self._t("upd_cur_ver", ver=APP_VERSION))
+        self.chk_upd_auto_check.config(text=self._t("upd_chk_auto_check"))
+        self.chk_upd_auto_dl.config(text=self._t("upd_chk_auto_dl"))
+        self.btn_upd_check.config(text=self._t("upd_btn_check"))
+        self.btn_upd_gh.config(text=self._t("upd_btn_open_gh"))
+        self._refresh_updater_widgets()
+
         self.mods_title_lbl.config(text=self._t("mods_title"))
         self.pref_mode_lbl.config(text=self._t("pref_mode_lbl"))
         self.pref_map_lbl.config(text=self._t("pref_map_lbl"))
@@ -841,20 +933,27 @@ class TWALauncherApp:
                 self.status_bar.config(text=self._t("status_ready"))
 
     def _refresh_game_lang_ui(self):
+        pill_key = {"ru": "pill_game_lang_ru", "es": "pill_game_lang_es"}.get(self.game_lang, "pill_game_lang_en")
         self.glang_pill.config(
-            text=self._t("pill_game_lang_ru") if self.game_lang == "ru" else self._t("pill_game_lang_en"),
-            fg=GOLD_LIGHT if self.game_lang == "ru" else TEXT_MAIN,
+            text=self._t(pill_key),
+            fg=GOLD_LIGHT if self.game_lang in ("ru", "es") else TEXT_MAIN,
         )
-        if self.game_lang == "ru":
-            self.btn_glang_ru.config(bg="#2b2412", fg=GOLD_LIGHT, highlightbackground=GOLD, highlightthickness=1)
-            self.btn_glang_en.config(bg=BG_CARD, fg=TEXT_MUTED, highlightthickness=0)
-        else:
-            self.btn_glang_ru.config(bg=BG_CARD, fg=TEXT_MUTED, highlightthickness=0)
-            self.btn_glang_en.config(bg="#2b2412", fg=GOLD_LIGHT, highlightbackground=GOLD, highlightthickness=1)
+        for code, btn in (("ru", self.btn_glang_ru), ("en", self.btn_glang_en), ("es", self.btn_glang_es)):
+            if self.game_lang == code:
+                btn.config(bg="#2b2412", fg=GOLD_LIGHT, highlightbackground=GOLD, highlightthickness=1)
+            else:
+                btn.config(bg=BG_CARD, fg=TEXT_MUTED, highlightthickness=0)
 
         loc = inspect_game_localization(self.game_dir_var.get().strip())
         if self.game_lang == "en":
             self.glang_status_lbl.config(text=self._t("glang_st_en"), fg=TEXT_MUTED)
+        elif self.game_lang == "es":
+            if loc.get("es_source") == "custom":
+                self.glang_status_lbl.config(text="✓ " + self._t("glang_st_es_custom", pack=loc["active_es_pack"]), fg=OK_GREEN)
+            elif loc.get("es_source") == "builtin":
+                self.glang_status_lbl.config(text="✓ " + self._t("glang_st_es_builtin", pack=loc["active_es_pack"]), fg=OK_GREEN)
+            else:
+                self.glang_status_lbl.config(text="● " + self._t("glang_st_es_missing"), fg=WARN_AMBER)
         elif loc["source"] == "custom":
             self.glang_status_lbl.config(text="✓ " + self._t("glang_st_ru_custom", pack=loc["active_ru_pack"]), fg=OK_GREEN)
         elif loc["source"] == "builtin":
@@ -863,6 +962,151 @@ class TWALauncherApp:
             self.glang_status_lbl.config(text="● " + self._t("glang_st_ru_missing"), fg=WARN_AMBER)
 
         self.btn_glang_reset.config(state="normal" if loc["has_custom"] else "disabled")
+
+    # ------------------------------------------------------------------
+    # GitHub Releases Auto-Updater (Launcher)
+    # ------------------------------------------------------------------
+    def _save_updater_prefs(self):
+        self.cfg["auto_check_updates"] = bool(self.auto_check_updates_var.get())
+        self.cfg["auto_download_updates"] = bool(self.auto_download_updates_var.get())
+        save_launcher_config(self.cfg)
+
+    def _refresh_updater_widgets(self):
+        info = self._update_info
+        if not info:
+            self.btn_upd_install.config(
+                text=self._t("upd_btn_install", tag="—"),
+                state="disabled",
+            )
+            self.upd_status_lbl.config(text=self._t("upd_up_to_date", ver=f"v{APP_VERSION}"), fg=TEXT_MUTED)
+            self.update_pill.pack_forget()
+            return
+        if not info.get("ok"):
+            self.btn_upd_install.config(text=self._t("upd_btn_install", tag="—"), state="disabled")
+            self.upd_status_lbl.config(text=self._t("upd_err", err=info.get("error", "")), fg=ERR_RED)
+            self.update_pill.pack_forget()
+            return
+        tag = info.get("latest_tag") or f"v{APP_VERSION}"
+        if info.get("update_available"):
+            self.btn_upd_install.config(
+                text=self._t("upd_btn_install", tag=tag),
+                state=("disabled" if self._update_busy else "normal"),
+            )
+            self.upd_status_lbl.config(text="★ " + self._t("upd_avail", tag=tag), fg=OK_GREEN)
+            self.update_pill.config(text=self._t("upd_avail_pill", tag=tag))
+            if not self.update_pill.winfo_ismapped():
+                self.update_pill.pack(side="left", padx=(0, 10), before=self._lang_wrap)
+        else:
+            self.btn_upd_install.config(text=self._t("upd_btn_install", tag=tag), state="disabled")
+            self.upd_status_lbl.config(text="✓ " + self._t("upd_up_to_date", ver=tag), fg=OK_GREEN)
+            self.update_pill.pack_forget()
+
+    def _open_github_releases_page(self):
+        url = (self._update_info or {}).get("release_url") or f"https://github.com/{DEFAULT_GITHUB_REPO}/releases/latest"
+        webbrowser.open(url)
+
+    def _on_update_pill_clicked(self):
+        info = self._update_info or {}
+        if not info.get("update_available"):
+            self._switch_page("client")
+            return
+        tag = info.get("latest_tag") or ""
+        if messagebox.askyesno(
+            self._t("upd_confirm_title"),
+            self._t("upd_confirm_msg", tag=tag, cur=APP_VERSION),
+            parent=self.root,
+        ):
+            self._install_github_update_now()
+
+    def _check_github_updates_async(self, startup: bool = False):
+        if self._update_busy or self._closed:
+            return
+        self._update_busy = True
+        self.btn_upd_check.config(state="disabled")
+        self.upd_status_lbl.config(text=self._t("upd_checking"), fg=WARN_AMBER)
+
+        def _worker():
+            res = check_github_release(self.cfg.get("github_repo") or DEFAULT_GITHUB_REPO)
+
+            def _done():
+                self._update_busy = False
+                if self._closed:
+                    return
+                self.btn_upd_check.config(state="normal")
+                self._update_info = res
+                self._refresh_updater_widgets()
+                if res.get("ok") and res.get("update_available"):
+                    if not self._is_launching:
+                        self.status_bar.config(text=self._t("upd_avail", tag=res.get("latest_tag")), fg=OK_GREEN)
+                    if startup and self.auto_download_updates_var.get() and res.get("exe_url") and getattr(sys, "frozen", False):
+                        self._install_github_update_now()
+
+            self.root.after(0, _done)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _install_github_update_now(self):
+        if self._update_busy or self._closed:
+            return
+        info = self._update_info or {}
+        tag = info.get("latest_tag") or ""
+        exe_url = info.get("exe_url") or ""
+        if not exe_url:
+            messagebox.showinfo(self._t("upd_confirm_title"), self._t("upd_no_asset", tag=tag or "latest"))
+            self._open_github_releases_page()
+            return
+
+        self._update_busy = True
+        self.btn_upd_check.config(state="disabled")
+        self.btn_upd_install.config(state="disabled")
+        exp_size = int(info.get("exe_size") or 0)
+
+        def _on_prog(written: int, total: int):
+            pct = int(written * 100 / total) if total > 0 else 0
+            mb = written / (1024 * 1024)
+            txt = self._t("upd_downloading", tag=tag, pct=pct, mb=mb)
+            if not self._closed:
+                self.root.after(0, lambda m=txt: (
+                    self.upd_status_lbl.config(text=m, fg=GOLD_LIGHT),
+                    self.status_bar.config(text=m, fg=GOLD_LIGHT) if not self._is_launching else None,
+                ))
+
+        def _worker():
+            try:
+                outcome = download_and_install_launcher_update(exe_url, expected_size=exp_size, progress_cb=_on_prog)
+
+                def _ok():
+                    self._update_busy = False
+                    if self._closed:
+                        return
+                    if outcome == "restarting":
+                        msg = self._t("upd_restarting")
+                        self.upd_status_lbl.config(text=msg, fg=OK_GREEN)
+                        self.status_bar.config(text=msg, fg=OK_GREEN)
+                        self.root.after(400, self._on_close)
+                    else:
+                        saved_path = outcome.split("saved:", 1)[-1]
+                        msg = self._t("upd_saved_src", path=saved_path)
+                        self.upd_status_lbl.config(text="✓ " + msg, fg=OK_GREEN)
+                        self.btn_upd_check.config(state="normal")
+                        messagebox.showinfo(self._t("dlg_done_title"), msg)
+
+                self.root.after(0, _ok)
+            except Exception as ex:
+                err_s = str(ex)
+
+                def _fail(msg=err_s):
+                    self._update_busy = False
+                    if self._closed:
+                        return
+                    self.btn_upd_check.config(state="normal")
+                    self._refresh_updater_widgets()
+                    self.upd_status_lbl.config(text=self._t("upd_err", err=msg), fg=ERR_RED)
+                    messagebox.showerror(self._t("dlg_err_title"), self._t("upd_err", err=msg))
+
+                self.root.after(0, _fail)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _import_custom_ru_pack(self):
         gdir = self.game_dir_var.get().strip()
@@ -1268,6 +1512,20 @@ class TWALauncherApp:
         srv_maps = (meta or {}).get("maps")
         return srv_maps if (isinstance(srv_maps, list) and srv_maps) else DEFAULT_BATTLE_MAPS
 
+    def _map_disp_name(self, m_info: dict | None, fallback: str = "") -> str:
+        if not m_info:
+            return fallback
+        if self.lang == "ru":
+            return str(m_info.get("name_ru") or m_info.get("name_en") or fallback)
+        if self.lang == "es":
+            if m_info.get("name_es"):
+                return str(m_info["name_es"])
+            # Fallback to local DEFAULT_BATTLE_MAPS ES translation when server is older (< v1.7)
+            for dm in DEFAULT_BATTLE_MAPS:
+                if dm["key"] == m_info.get("key") and dm.get("name_es"):
+                    return str(dm["name_es"])
+        return str(m_info.get("name_en") or fallback)
+
     def _refresh_match_prefs_widgets(self):
         self.chk_pref_terr.config(text=self._t("pref_chk_territory"))
         self.chk_pref_clas.config(text=self._t("pref_chk_classic"))
@@ -1282,7 +1540,7 @@ class TWALauncherApp:
             btn_txt = self._t("pref_map_random", cnt=len(avail_keys))
         elif len(sel) == 1:
             m_info = next((m for m in maps_src if m.get("key") == sel[0]), None)
-            disp = str((m_info.get("name_ru") if self.lang == "ru" else m_info.get("name_en")) if m_info else sel[0])
+            disp = self._map_disp_name(m_info, sel[0])
             btn_txt = f"{disp} ▾"
         else:
             btn_txt = self._t("pref_map_count", sel=len(sel), tot=len(avail_keys))
@@ -1322,7 +1580,7 @@ class TWALauncherApp:
             mk = str(m.get("key") or "")
             if not mk:
                 continue
-            disp = str(m.get("name_ru") if self.lang == "ru" else m.get("name_en")) or mk
+            disp = self._map_disp_name(m, mk)
             if m.get("hidden_unlock"):
                 disp = f"★ {disp}"
             v = tk.BooleanVar(value=(mk in cur_set))

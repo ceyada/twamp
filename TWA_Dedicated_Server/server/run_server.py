@@ -125,6 +125,51 @@ async def _maintenance_loop(stop_event: asyncio.Event):
             pass
 
 
+async def _updates_loop(stop_event: asyncio.Event, relay):
+    """Periodic GitHub Releases check & optional safe auto-install loop."""
+    from server.updater import server_updater, trigger_clean_restart
+
+    ulog = logging.getLogger("twa.updater")
+    try:
+        await asyncio.wait_for(stop_event.wait(), timeout=30.0)
+        return
+    except asyncio.TimeoutError:
+        pass
+
+    while not stop_event.is_set():
+        ucfg = server_updater.get_config()
+        if ucfg.get("auto_check_enabled", True):
+            try:
+                st = await asyncio.to_thread(server_updater.check_latest_sync)
+                if st.get("update_available") and st.get("latest"):
+                    tag = st["latest"]["tag"]
+                    ulog.info(f"[UPDATER] New GitHub release available: {tag} (current: {st['current_version']})")
+                    if ucfg.get("auto_install_enabled", False):
+                        active_cnt = len(relay.active_battles_list()) if relay else 0
+                        if ucfg.get("wait_for_empty_battles", True) and active_cnt > 0:
+                            ulog.info(f"[UPDATER] Deferring auto-install of {tag}: {active_cnt} active battle(s) in progress.")
+                            try:
+                                await asyncio.wait_for(stop_event.wait(), timeout=120.0)
+                                return
+                            except asyncio.TimeoutError:
+                                continue
+                        res = await asyncio.to_thread(server_updater.apply_update_sync, tag)
+                        if res.get("ok") and res.get("restart_required"):
+                            ulog.info(f"[UPDATER] Auto-update to {tag} applied ({res.get('method')}); restarting server...")
+                            trigger_clean_restart(delay_sec=1.5)
+                            return
+                        elif not res.get("ok"):
+                            ulog.warning(f"[UPDATER] Auto-install failed: {res.get('message')}")
+            except Exception as ex:
+                ulog.warning(f"[UPDATER] Check loop error: {ex}")
+        interval_min = max(10, min(1440, int(ucfg.get("check_interval_minutes", 60) or 60)))
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval_min * 60.0)
+            return
+        except asyncio.TimeoutError:
+            pass
+
+
 async def run_dedicated_server():
     setup_logging()
     log = logging.getLogger("twa.main")
@@ -213,6 +258,7 @@ async def run_dedicated_server():
                 pass
 
     maint_task = asyncio.create_task(_maintenance_loop(stop_event))
+    upd_task = asyncio.create_task(_updates_loop(stop_event, relay))
     try:
         await stop_event.wait()
     except asyncio.CancelledError:
@@ -221,10 +267,12 @@ async def run_dedicated_server():
         log.info("Shutting down Dedicated Server cleanly...")
         stop_event.set()
         maint_task.cancel()
-        try:
-            await maint_task
-        except BaseException:
-            pass
+        upd_task.cancel()
+        for tsk in (maint_task, upd_task):
+            try:
+                await tsk
+            except BaseException:
+                pass
         await beacon.stop()
         await app["matchmaker"].stop()
         await voice.stop()

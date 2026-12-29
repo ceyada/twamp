@@ -1046,3 +1046,83 @@ async def handle_admin2_backup_db(request: web.Request) -> web.Response:
         content_type="application/octet-stream",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
+
+
+async def handle_admin2_updates_get(request: web.Request) -> web.Response:
+    err = _check_admin_auth(request)
+    if err:
+        return err
+    from server.updater import server_updater
+
+    return web.json_response({"status": "ok", **server_updater.get_status()})
+
+
+async def handle_admin2_updates_config(request: web.Request) -> web.Response:
+    err = _check_admin_auth(request)
+    if err:
+        return err
+    from server.updater import DEFAULT_GITHUB_REPO, server_updater
+
+    body = await read_json_body(request)
+    cur = load_server_config()
+    u = dict(cur.get("updates") or {})
+    if "repo" in body:
+        r_str = str(body.get("repo") or "").strip().strip("/")
+        if r_str and "/" in r_str:
+            u["repo"] = r_str
+        else:
+            u["repo"] = DEFAULT_GITHUB_REPO
+    if "auto_check_enabled" in body:
+        u["auto_check_enabled"] = bool(body["auto_check_enabled"])
+    if "auto_install_enabled" in body:
+        u["auto_install_enabled"] = bool(body["auto_install_enabled"])
+    if "wait_for_empty_battles" in body:
+        u["wait_for_empty_battles"] = bool(body["wait_for_empty_battles"])
+    if "check_interval_minutes" in body and body.get("check_interval_minutes") not in (None, ""):
+        u["check_interval_minutes"] = max(10, min(1440, int(body["check_interval_minutes"])))
+
+    cur["updates"] = u
+    with open(SERVER_CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(cur, f, indent=2, ensure_ascii=False)
+    db_mod.db.log_admin_action("save_updates_config", "server_config.json", u, _client_ip(request))
+    return web.json_response({"status": "ok", **server_updater.get_status()})
+
+
+async def handle_admin2_updates_check(request: web.Request) -> web.Response:
+    err = _check_admin_auth(request)
+    if err:
+        return err
+    from server.updater import server_updater
+
+    st = await asyncio.to_thread(server_updater.check_latest_sync)
+    return web.json_response({"status": "ok", **st})
+
+
+async def handle_admin2_updates_apply(request: web.Request) -> web.Response:
+    err = _check_admin_auth(request)
+    if err:
+        return err
+    from server.updater import server_updater, trigger_clean_restart
+
+    body = await read_json_body(request)
+    force = bool(body.get("force", False))
+    target_tag = str(body.get("tag") or "").strip() or None
+    relay = request.app.get("relay")
+    active_cnt = len(relay.active_battles_list()) if relay else 0
+    if not force and server_updater.get_config().get("wait_for_empty_battles", True) and active_cnt > 0:
+        return web.json_response(
+            {
+                "status": "error",
+                "active_battles": active_cnt,
+                "message": f"Сейчас идёт {active_cnt} активных боёв. Дождитесь завершения или включите принудительное обновление.",
+            },
+            status=409,
+        )
+
+    res = await asyncio.to_thread(server_updater.apply_update_sync, target_tag, force)
+    db_mod.db.log_admin_action("apply_github_update", str(res.get("tag") or ""), res, _client_ip(request))
+    if not res.get("ok"):
+        return web.json_response({"status": "error", **res}, status=500)
+    if res.get("restart_required") and not bool(body.get("no_restart", False)):
+        trigger_clean_restart(delay_sec=1.2)
+    return web.json_response({"status": "ok", **res, **server_updater.get_status()})

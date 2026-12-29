@@ -531,6 +531,7 @@ _SHOP_HTML = r"""<!DOCTYPE html>
       <div class="lang-sw">
         <button class="lang-btn active" data-lang="ru" onclick="setLang('ru')">RU</button>
         <button class="lang-btn" data-lang="en" onclick="setLang('en')">EN</button>
+        <button class="lang-btn" data-lang="es" onclick="setLang('es')">ES</button>
       </div>
       <div class="pill" id="vipInfo">VIP бонус: +50% к серебру и опыту</div>
     </div>
@@ -592,6 +593,27 @@ const SHOP_I18N = {
     promoErr: 'Redemption failed',
     connErr: 'Server connection error',
     noGateway: (pid) => `Product: ${pid}\n\nThe server admin has not linked a payment gateway yet (external_checkout_url in server_config.json).\nSee docs/en/MONETIZATION_AND_DONATIONS.md to connect Stripe / YooKassa / FreeKassa / Discord or Telegram bot.`,
+  },
+  es: {
+    pageTitle: 'Total War: Arena — Tienda del Servidor',
+    storeSuffix: ' — Tienda Web',
+    sub: 'Tienda Oficial del Servidor • Entrega instantánea en tu cuenta del juego',
+    vipBonus: (m) => `Bono VIP: +${m}% de Plata y EXP`,
+    gold: (n) => `+${n.toLocaleString('es-ES')} Oro`,
+    vip: (n) => `+${n}d VIP`,
+    silver: (n) => `+${n.toLocaleString('es-ES')} Plata`,
+    fxp: (n) => `+${n.toLocaleString('es-ES')} EXP Libre`,
+    buy: 'Comprar',
+    promoTitle: 'Canjear código promocional',
+    pUser: 'Usuario de la cuenta',
+    pPass: 'Contraseña',
+    pCode: 'CÓDIGO PROMO',
+    promoBtn: 'Canjear',
+    checking: 'Comprobando...',
+    promoOk: (d) => `¡Código ${d.code} canjeado! Recibido: Oro +${d.granted.gold}, Plata +${d.granted.silver}, EXP Libre +${d.granted.free_xp}, VIP +${d.granted.vip_days}d.`,
+    promoErr: 'Error al canjear',
+    connErr: 'Error de conexión con el servidor',
+    noGateway: (pid) => `Producto: ${pid}\n\nEl administrador aún no ha vinculado una pasarela de pagos (external_checkout_url en server_config.json).\nConsulta docs/en/MONETIZATION_AND_DONATIONS.md para conectar Stripe / YooKassa / FreeKassa o un bot de Discord/Telegram.`,
   }
 };
 const DEFAULT_EN_PRODUCTS = {
@@ -602,12 +624,21 @@ const DEFAULT_EN_PRODUCTS = {
   vip_30d: { title: 'Premium Account (30 Days)', desc: 'Full month of VIP bonuses (+50% battle rewards & 4th daily quest slot).', badge: 'VIP 30D' },
   legatus_starter_pack: { title: 'Legatus Starter Pack (14d VIP + 3,000 Gold + 500k Silver)', desc: 'Ideal starter bundle for new commanders: VIP, Gold, Silver & Free XP.', badge: 'STARTER' },
 };
+const DEFAULT_ES_PRODUCTS = {
+  gold_1000: { title: '1.000 de Oro', desc: 'Recarga 1.000 de Oro para unidades premium, comandantes y VIP.', badge: '' },
+  gold_5000: { title: '5.000 de Oro (+10% extra)', desc: 'Paquete popular de Oro para progresar rápido y desbloquear comandantes.', badge: 'POPULAR' },
+  gold_15000: { title: '15.000 de Oro (+20% extra)', desc: 'Reserva máxima de Oro para unidades premium de Nivel VIII y cosméticos.', badge: 'MEJOR VALOR' },
+  vip_7d: { title: 'Cuenta Premium (7 días)', desc: '+50% de Plata y EXP en cada batalla + 4.ª misión diaria.', badge: 'VIP' },
+  vip_30d: { title: 'Cuenta Premium (30 días)', desc: 'Un mes completo de bonificaciones VIP (+50% recompensas y 4.ª misión diaria).', badge: 'VIP 30D' },
+  legatus_starter_pack: { title: 'Lote Inicial Legatus (14d VIP + 3.000 Oro + 500k Plata)', desc: 'Paquete inicial ideal para nuevos comandantes: VIP, Oro, Plata y EXP Libre.', badge: 'INICIAL' },
+};
 let CATALOG = null;
-let LANG = ((new URLSearchParams(location.search).get('lang') || localStorage.getItem('twa_ui_lang') || 'ru').toLowerCase() === 'en') ? 'en' : 'ru';
+const _rawShopLang = (new URLSearchParams(location.search).get('lang') || localStorage.getItem('twa_ui_lang') || 'ru').toLowerCase();
+let LANG = ['ru', 'en', 'es'].includes(_rawShopLang) ? _rawShopLang : 'ru';
 localStorage.setItem('twa_ui_lang', LANG);
 
 function setLang(l) {
-  LANG = l === 'en' ? 'en' : 'ru';
+  LANG = ['ru', 'en', 'es'].includes(l) ? l : 'ru';
   localStorage.setItem('twa_ui_lang', LANG);
   document.documentElement.lang = LANG;
   renderStore();
@@ -629,10 +660,10 @@ function renderStore() {
   const box = document.getElementById('products');
   box.innerHTML = '';
   for (const p of (CATALOG.donation_products || [])) {
-    const defEn = DEFAULT_EN_PRODUCTS[p.product_id] || {};
-    const title = LANG === 'en' ? (p.title_en || defEn.title || p.title) : p.title;
-    const desc = LANG === 'en' ? (p.description_en || defEn.desc || p.description || '') : (p.description || '');
-    const badge = LANG === 'en' ? (p.badge_en !== undefined ? p.badge_en : (defEn.badge !== undefined ? defEn.badge : p.badge)) : p.badge;
+    const defLoc = LANG === 'en' ? (DEFAULT_EN_PRODUCTS[p.product_id] || {}) : (LANG === 'es' ? (DEFAULT_ES_PRODUCTS[p.product_id] || {}) : {});
+    const title = LANG === 'en' ? (p.title_en || defLoc.title || p.title) : (LANG === 'es' ? (p.title_es || defLoc.title || p.title_en || p.title) : p.title);
+    const desc = LANG === 'en' ? (p.description_en || defLoc.desc || p.description || '') : (LANG === 'es' ? (p.description_es || defLoc.desc || p.description_en || p.description || '') : (p.description || ''));
+    const badge = LANG === 'en' ? (p.badge_en !== undefined ? p.badge_en : (defLoc.badge !== undefined ? defLoc.badge : p.badge)) : (LANG === 'es' ? (p.badge_es !== undefined ? p.badge_es : (defLoc.badge !== undefined ? defLoc.badge : p.badge)) : p.badge);
     const tags = [];
     if (p.gold > 0) tags.push(T.gold(p.gold));
     if (p.vip_days > 0) tags.push(T.vip(p.vip_days));
@@ -758,6 +789,7 @@ _ADMIN_HTML = r"""<!DOCTYPE html>
       <div class="lang-sw">
         <button class="lang-btn active" data-lang="ru" onclick="setAdminLang('ru')">RU</button>
         <button class="lang-btn" data-lang="en" onclick="setAdminLang('en')">EN</button>
+        <button class="lang-btn" data-lang="es" onclick="setAdminLang('es')">ES</button>
       </div>
     </div>
     <p id="loginDesc">Введите ключ <code>monetization.admin_api_key</code> из <code>server_config.json</code></p>
@@ -779,6 +811,7 @@ _ADMIN_HTML = r"""<!DOCTYPE html>
       <div class="lang-sw">
         <button class="lang-btn active" data-lang="ru" onclick="setAdminLang('ru')">RU</button>
         <button class="lang-btn" data-lang="en" onclick="setAdminLang('en')">EN</button>
+        <button class="lang-btn" data-lang="es" onclick="setAdminLang('es')">ES</button>
       </div>
       <a href="/admin2" id="btnAdmin2" class="btn" style="text-decoration:none;">Админка v2 (Pro)</a>
       <a href="/shop" id="btnShopLink" target="_blank" class="btn sec" style="text-decoration:none;">Открыть /shop</a>
@@ -934,14 +967,44 @@ const ADM_I18N = {
     tPromoAdd: (c) => `Promo code ${c} created!`, tPromoDel: (c) => `Promo code ${c} deleted`,
     tShopOk: 'shop_config.json saved and applied live!', tSrvOk: 'server_config.json saved!',
     tErr: 'Error: ', tJsonErr: 'JSON Error: ', locale: 'en-US', daySuf: 'd',
+  },
+  es: {
+    title: 'Total War: Arena — Panel de Administración',
+    loginDesc: 'Introduce <code>monetization.admin_api_key</code> desde <code>server_config.json</code>',
+    loginBtn: 'Iniciar sesión',
+    admSuffix: ' — Panel de Administración',
+    sub: 'Gestiona jugadores, donaciones, VIP, códigos promocionales y economía',
+    btnAdmin2: 'Admin v2 (Pro)', btnShop: 'Abrir /shop', btnRefresh: 'Actualizar', btnLogout: 'Salir',
+    tabs: ['Jugadores y entregas', 'Códigos Promo', 'Historial de donaciones', 'Configuración Tienda / Servidor'],
+    hGrant: 'Entregar divisas / VIP al jugador', btnGrant: 'Entregar',
+    gPh: ['Usuario o ID (ej. 10001)', 'Oro (+)', 'Plata (+)', 'EXP Libre (+)', 'Días VIP (+)', 'Nota'],
+    hPlayers: 'Lista de jugadores', pSearch: 'Buscar por usuario o ID...',
+    thPlayers: ['ID', 'Usuario', 'Oro', 'Plata', 'EXP Libre', 'VIP', 'Batallas / Victorias', 'MMR', ''],
+    hPromoCreate: 'Crear código promocional', btnCreatePromo: 'Crear', hPromos: 'Códigos promocionales activos',
+    prPh: ['Código (ej. ARENA2026)', 'Oro', 'Plata', 'EXP Libre', 'Días VIP', 'Usos máx. (0=ilimitado)', 'Descripción'],
+    thPromos: ['Código', 'Recompensa', 'Usado', 'Descripción', ''],
+    hDonations: 'Historial de donaciones, entregas y códigos',
+    thDonations: ['Fecha', 'TX ID', 'Jugador', 'Origen', 'Importe', 'Entregado', 'Nota'],
+    hShopCfg: 'Tienda y productos de donación (shop_config.json) — ¡aplicación instantánea!',
+    btnSaveShop: 'Guardar shop_config.json',
+    hSrvCfg: 'Configuración del servidor (server_config.json)',
+    btnSaveSrv: 'Guardar server_config.json',
+    stats: ['Jugadores totales', 'En línea ahora', 'VIP activos', 'Batallas jugadas', 'Donaciones pagadas', 'Ingresos', 'Códigos / Canjes'],
+    vipH: (h) => `${h} h`, vipNo: 'no', pick: 'Elegir', del: 'Eliminar',
+    promoReward: (p) => `Oro: ${p.gold} | Plata: ${p.silver} | FXP: ${p.free_xp} | VIP: ${p.vip_days}d`,
+    tGrant: (d) => `¡Entregado a ${d.username}! Nuevo saldo de Oro: ${d.balances.gold}`,
+    tPromoAdd: (c) => `¡Código promocional ${c} creado!`, tPromoDel: (c) => `Código ${c} eliminado`,
+    tShopOk: '¡shop_config.json guardado y aplicado en vivo!', tSrvOk: '¡server_config.json guardado!',
+    tErr: 'Error: ', tJsonErr: 'Error JSON: ', locale: 'es-ES', daySuf: 'd',
   }
 };
-let LANG = ((new URLSearchParams(location.search).get('lang') || localStorage.getItem('twa_ui_lang') || 'ru').toLowerCase() === 'en') ? 'en' : 'ru';
+const _rawAdmLang = (new URLSearchParams(location.search).get('lang') || localStorage.getItem('twa_ui_lang') || 'ru').toLowerCase();
+let LANG = ['ru', 'en', 'es'].includes(_rawAdmLang) ? _rawAdmLang : 'ru';
 localStorage.setItem('twa_ui_lang', LANG);
 let KEY = sessionStorage.getItem('twa_admin_key') || '';
 
 function setAdminLang(l) {
-  LANG = l === 'en' ? 'en' : 'ru';
+  LANG = ['ru', 'en', 'es'].includes(l) ? l : 'ru';
   localStorage.setItem('twa_ui_lang', LANG);
   document.documentElement.lang = LANG;
   applyAdminLang();

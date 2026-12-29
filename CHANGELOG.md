@@ -1,5 +1,33 @@
 # Что нового / Changelog
 
+## v1.7.0 — Полная локализация на испанский язык (ES: игра + лаунчер + Lua + веб-панели) и автообновления с GitHub (Сервер + Лаунчер)
+
+### Что нового (RU)
+- **Полная 100% открытая локализация игры на испанский язык (`twa_loc_es.pack`):**
+  - Собран чистый оверлейный пакет **`twa_loc_es.pack`** (**`21 790`** переведённых ключей по всем **`90`** `.loc`-таблицам, **`0`** ошибок разметки/тегов `[[...]]`/`%d`/`%s`/`||`) + открытый словарь `TWA_Launcher/tools/es_dictionary.json` и сборщик `TWA_Launcher/tools/build_es_loc_pack.py`.
+  - Вживую проверено в `Arena.exe`: все испанские акценты (`áéíóúñ¡¿`) чётко рендерятся шрифтом Hypatia (`EJÉRCITOS`, `APRENDER`, `REPETICIONES`, `TIENDA`, `JUGAR`, `JUGAR CONTRA HUMANOS`).
+- **Поддержка 3 языков (`RU | EN | ES`) во всём ПО (документация оставлена на RU/EN):**
+  - **`TWA_Launcher.exe` и `TWA_Installer.exe`**: добавлена кнопка **`ES`** в шапке и выбор языка клиента игры **Русский (RU) / English (EN) / Español (ES)** с автоустановкой `twa_loc_es.pack` и 100% паритетом всех ключей `i18n.py` (`RU == EN == ES`).
+  - **Внутриигровой оверлей (`twa_mod.lua` v1.7)**: автоопределение языка `ru / es / en`, переводы режимов (`Territorio`, `Clásico`), всех 16 карт в подменю, кнопок (`Todos (16)`, `Nuevos (4)`, `Listo`) и счётчика онлайна (`%d en línea, %d en cola`).
+  - **Веб-панели сервера**: добавлена кнопка **`ES`** и полный испанский перевод в Мастер-панель **`/admin2`**, классическую админку **`/admin`** и веб-магазин **`/shop`**, а также испанские названия карт (`name_es`) в `/api/server/info` и в команде чата `/map`.
+- **Автообновления из GitHub Releases (с галочками для Сервера и Лаунчера!):**
+  - **Выделенный сервер (`server/updater.py` + `/admin2 → Система и Бэкапы`):** галочки «Проверять обновления с GitHub автоматически», «Автоматически загружать и устанавливать новые релизы» и «Ждать завершения активных боёв перед перезапуском», ручные кнопки проверки и установки, поддержка Git и tarball-режима с железобетонной защитой `arena.db`, конфигов, `mods/` и `s3_storage/`.
+  - **Лаунчер (`launcher/updater.py` + `TWA_Launcher.exe`):** галочки «Проверять новые релизы с GitHub при запуске» (вкл. по умолчанию) и «Автоматически скачивать и устанавливать обновления» (выкл. по умолчанию) на вкладке «Клиент, Язык и Моды», бейдж **`⬇ Обновление vX.Y.Z`** в шапке, проверка PE-заголовка/размера и чистая атомарная самозамена `.exe` с перезапуском на Windows.
+- **Автотесты:** расширены до **15/15 PASS** (включая проверку `/api/admin2/updates`, защиту конфигов/БД при tarball-обновлении, испанские карты/веб-панели и 3-языковой паритет `RU == EN == ES`).
+
+### What's New (EN)
+- **Complete Open-Source Spanish Game Localization (`twa_loc_es.pack`):** `21,790` translated keys across all `90` vanilla `.loc` tables (`0` markup/tag errors), open-source dictionary (`tools/es_dictionary.json`) & builder (`tools/build_es_loc_pack.py`), live-verified in `Arena.exe`.
+- **Trilingual UI (`RU | EN | ES`) Across All Tools:**
+  - `TWA_Launcher.exe` & `TWA_Installer.exe`: `RU | EN | ES` UI switcher + 3-language in-game client selector (`RU / EN / ES`) with 100% i18n key parity.
+  - In-game Hangar overlay (`twa_mod.lua` v1.7): automatic `ru / es / en` detection with Spanish modes (`Territorio`, `Clásico`), all 16 maps, submenu buttons, and online/queue counter.
+  - Server web interfaces: full Spanish (`ES`) switch in Master Control Center `/admin2`, `/shop`, and `/admin`, plus `name_es` battlefield names in `/api/server/info` & `/map`.
+- **GitHub Releases Auto-Updater (with checkboxes for BOTH Server & Launcher):**
+  - **Server (`server/updater.py` + `/admin2 → System & Backups`):** checkboxes for auto-check, auto-install, and waiting for active battles before restart; safe git & tarball updater preserving `arena.db`, configs, `mods/`, and `s3_storage/`.
+  - **Launcher (`launcher/updater.py` + `TWA_Launcher.exe`):** checkboxes for auto-check on startup & auto-download/install, header update pill (`⬇ Update vX.Y.Z`), PE/size validation, and atomic Windows self-swap & relaunch.
+- **Self-Checks:** expanded to **15/15 PASS** + live `Arena.exe` Spanish visual verification.
+
+---
+
 ## v1.6.0 — Внутриигровое подменю выбора карт с галочками, умный серверный матчмейкер по пересечению фильтров и полная синхронизация лаунчера
 
 ### Что нового (RU)

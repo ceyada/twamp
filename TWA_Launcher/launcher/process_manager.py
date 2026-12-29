@@ -15,7 +15,7 @@ import sys
 import urllib.request
 from typing import Callable
 
-from launcher.game_patcher import ensure_ru_loc_pack_installed
+from launcher.game_patcher import ensure_game_loc_pack_installed
 from launcher.i18n import t
 
 SCRIPTS_DIR = os.path.expandvars(r"%appdata%\The Creative Assembly\Arena\scripts")
@@ -292,10 +292,9 @@ def launch_arena_client(
     cleanup_inactive_server_mods(game_dir, active_srv_packs)
 
     final_mods: list[str] = []
-    if str(game_language or "en").lower() == "ru":
-        ru_pack = ensure_ru_loc_pack_installed(game_dir)
-        if ru_pack:
-            final_mods.append(ru_pack)
+    loc_pack = ensure_game_loc_pack_installed(game_dir, game_language)
+    if loc_pack:
+        final_mods.append(loc_pack)
     for mp in mod_packs or []:
         if mp and mp not in final_mods:
             final_mods.append(mp)

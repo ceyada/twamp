@@ -85,6 +85,10 @@ from server.handlers.admin_v2_handler import (
     handle_admin2_maintenance_save,
     handle_admin2_security_bans,
     handle_admin2_security_unban,
+    handle_admin2_updates_apply,
+    handle_admin2_updates_check,
+    handle_admin2_updates_config,
+    handle_admin2_updates_get,
     handle_admin2_maps_get,
     handle_admin2_maps_save,
     handle_admin2_mods_build,
@@ -458,6 +462,10 @@ def create_app(xmpp_server=None, relay_server=None, voice_server=None, beacon_se
     r.add_get("/api/admin2/maintenance", handle_admin2_maintenance_get)
     r.add_post("/api/admin2/maintenance", handle_admin2_maintenance_save)
     r.add_post("/api/admin2/maintenance/run", handle_admin2_maintenance_run)
+    r.add_get("/api/admin2/updates", handle_admin2_updates_get)
+    r.add_post("/api/admin2/updates/config", handle_admin2_updates_config)
+    r.add_post("/api/admin2/updates/check", handle_admin2_updates_check)
+    r.add_post("/api/admin2/updates/apply", handle_admin2_updates_apply)
     r.add_get("/api/admin2/backup/db", handle_admin2_backup_db)
     r.add_route("*", "/api/status", handle_twa_mod_status)
     r.add_route("*", "/v2/rpc/queue_modes", handle_queue_modes_rpc)

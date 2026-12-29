@@ -434,12 +434,15 @@ async def handle_api_server_info(request: web.Request) -> web.Response:
     mods = list_server_mods()
     beacon = request.app.get("beacon")
     pw_protected = bool(str(cfg.get("server_password") or ""))
+    from server.updater import SERVER_VERSION
+
     return web.json_response(
         {
             "status": "ok",
             "name": cfg.get("server_name", "Total War: Arena — Open Dedicated Server"),
             "motd": cfg.get("motd", "PvP, Co-op vs AI, Parties & Custom Battles"),
             "version": "35732",
+            "server_version": f"v{SERVER_VERSION}",
             "region": cfg.get("region", "global"),
             "mode": "PvP / PvE / Custom",
             "password_protected": pw_protected,

@@ -1080,8 +1080,71 @@ async def main():
             mm_mgr.tickets.clear()
             mm_mgr.user_ticket.clear()
 
-            print("[OK 14/14] Multi-Map Bitmask RPC, Multi-Map Chat Filter & Smart Multi-Player Intersection Matchmaking")
-            print("\nALL 14 STANDALONE SERVER SELF-CHECKS PASSED!")
+            print("[OK 14/15] Multi-Map Bitmask RPC, Multi-Map Chat Filter & Smart Multi-Player Intersection Matchmaking")
+
+            # ------------------------------------------------------------------
+            # 15. v1.7.0 GitHub Auto-Updater (Server + Launcher), Spanish Map Names
+            #     & Complete 3-Language (RU/EN/ES) Parity Checks!
+            # ------------------------------------------------------------------
+            # 15a. `/api/server/info` exposes `server_version` + `name_es` on all 16 battlefields
+            async with http.get(f"{base}/api/server/info") as r:
+                info15 = await r.json()
+                assert r.status == 200 and str(info15.get("server_version") or "").startswith("v1.7")
+                maps15 = info15.get("maps") or []
+                assert len(maps15) == 16 and all(m.get("name_es") for m in maps15), "Missing name_es in /api/server/info maps!"
+            from server.maps_catalog import normalize_preferred_map as _norm_map
+            assert _norm_map("Rubicón") == "rubicon" and _norm_map("Vesubio") == "vesuvius"
+            assert _norm_map("Mícala") == "mycale" and _norm_map("Muro de Adriano") == "hadrians_wall"
+            assert _norm_map("aleatoria") == "random"
+
+            # 15b. `/api/admin2/updates` GET & `/api/admin2/updates/config` POST + semver + protected-file guard
+            async with http.get(f"{base}/api/admin2/updates", headers=adm_h) as r:
+                upd_st = await r.json()
+                assert r.status == 200 and upd_st["status"] == "ok"
+                assert str(upd_st.get("current_version") or "").startswith("v1.7")
+            async with http.post(
+                f"{base}/api/admin2/updates/config",
+                headers=adm_h,
+                json={"auto_check_enabled": True, "auto_install_enabled": False, "wait_for_empty_battles": True, "check_interval_minutes": 45},
+            ) as r:
+                upd_cfg_r = await r.json()
+                assert r.status == 200 and upd_cfg_r["config"]["check_interval_minutes"] == 45
+                assert upd_cfg_r["config"]["auto_check_enabled"] is True and upd_cfg_r["config"]["auto_install_enabled"] is False
+
+            from server.updater import _is_protected_rel, is_newer_version, parse_semver
+            assert parse_semver("v1.7.0") == (1, 7, 0) and is_newer_version("v1.8.0", "1.7.0") is True
+            assert is_newer_version("v1.7.0", "1.7.0") is False and is_newer_version("v1.6.9", "1.7.0") is False
+            for prot in ("arena.db", "server_config.json", "shop_config.json", "mods/custom.pack", "s3_storage/u1/blob", "server.log"):
+                assert _is_protected_rel(prot) is True, f"Protected path NOT protected: {prot}"
+            assert _is_protected_rel("server/app.py") is False
+
+            # 15c. Spanish UI in `/shop`, `/admin`, `/admin2/assets/i18n.js`
+            async with http.get(f"{base}/shop") as r:
+                sh_html = await r.text()
+                assert r.status == 200 and "setLang('es')" in sh_html and "DEFAULT_ES_PRODUCTS" in sh_html
+            async with http.get(f"{base}/admin") as r:
+                ad_html = await r.text()
+                assert r.status == 200 and "setAdminLang('es')" in ad_html
+            async with http.get(f"{base}/admin2/assets/i18n.js") as r:
+                i18n_js = await r.text()
+                assert r.status == 200 and "EXACT_ES" in i18n_js and "Автообновление сервера с GitHub" in i18n_js
+
+            # 15d. Launcher 3-language i18n parity (`RU == EN == ES`) & Launcher updater semver check
+            if os.path.isdir(launcher_root):
+                if launcher_root not in sys.path:
+                    sys.path.insert(0, launcher_root)
+                from launcher.i18n import STRINGS as L_STRINGS, SUPPORTED_LANGS as L_LANGS
+                from launcher.updater import is_newer_version as l_is_newer, parse_semver as l_semver
+
+                assert set(L_LANGS) == {"ru", "en", "es"}
+                ru_keys = set(L_STRINGS["ru"].keys())
+                en_keys = set(L_STRINGS["en"].keys())
+                es_keys = set(L_STRINGS["es"].keys())
+                assert ru_keys == en_keys == es_keys, f"i18n key mismatch: ru-en={ru_keys-en_keys} ru-es={ru_keys-es_keys}"
+                assert l_semver("v1.8.0") == (1, 8, 0) and l_is_newer("v1.8.0", "1.7.0") is True and l_is_newer("v1.7.0", "1.7.0") is False
+
+            print("[OK 15/15] GitHub Auto-Updater (Server + Launcher), Spanish Maps/Web Panels & 3-Language i18n Parity")
+            print("\nALL 15 STANDALONE SERVER SELF-CHECKS PASSED!")
     finally:
         await app["matchmaker"].stop()
         await voice.stop()

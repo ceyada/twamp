@@ -15,6 +15,7 @@
       <div class="lang-switch">
         <button type="button" class="lang-pill-btn active" data-lang="ru" onclick="window.TWA_I18N.setLang('ru')">RU</button>
         <button type="button" class="lang-pill-btn" data-lang="en" onclick="window.TWA_I18N.setLang('en')">EN</button>
+        <button type="button" class="lang-pill-btn" data-lang="es" onclick="window.TWA_I18N.setLang('es')">ES</button>
       </div>
     </div>
     <div class="brand-emblem">⚔</div>
@@ -653,6 +654,36 @@
             <button class="btn ghost" onclick="runMaintenanceNow(true)">Очистить + сжать БД (VACUUM)</button>
           </div>
           <div id="mntLastRunBox" class="muted sm mt-8"></div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-head">
+            <div>
+              <h3>Автообновление сервера с GitHub</h3>
+              <div class="muted sm">Проверяет новые релизы в репозитории GitHub и безопасно обновляет сервер (база <code>arena.db</code>, конфиги и моды сохраняются).</div>
+            </div>
+            <span id="updBadge" class="badge">—</span>
+          </div>
+
+          <div id="updInfoBox" class="kv-list mt-10"></div>
+
+          <div class="form-grid-2 mt-12">
+            <div class="field"><label>Репозиторий GitHub (owner/repo)</label><input id="updRepo" placeholder="ceyada/twamp"></div>
+            <div class="field"><label>Интервал проверки (мин)</label><input id="updInterval" type="number" min="10" max="1440"></div>
+          </div>
+
+          <div class="row-gap mt-10" style="flex-wrap:wrap;gap:16px">
+            <label class="chk"><input id="updAutoCheck" type="checkbox"> Проверять обновления с GitHub автоматически</label>
+            <label class="chk"><input id="updAutoInstall" type="checkbox"> Автоматически загружать и устанавливать новые релизы</label>
+            <label class="chk"><input id="updWaitBattles" type="checkbox"> Ждать завершения активных боёв перед перезапуском</label>
+          </div>
+
+          <div class="btn-row mt-14">
+            <button class="btn primary" onclick="saveUpdatesSettings()">Сохранить настройки обновлений</button>
+            <button class="btn ghost" onclick="checkUpdatesNow()">↻ Проверить обновления</button>
+            <button id="btnApplyUpdate" class="btn ghost" onclick="applyUpdateNow()">⬇ Установить обновление сейчас</button>
+          </div>
+          <div id="updNotesBox" class="muted sm mt-8" style="white-space:pre-line;max-height:140px;overflow:auto"></div>
         </div>
       </section>
 

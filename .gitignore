@@ -34,8 +34,9 @@ launcher_config.json
 Arena.exe
 game.dll
 *.pack
-# Keep our open-source Russian UI localization overlay pack (zero copyrighted CA assets)
+# Keep our open-source Russian & Spanish UI localization overlay packs (zero copyrighted CA assets)
 !TWA_Launcher/client_patch/twa_loc_ru.pack
+!TWA_Launcher/client_patch/twa_loc_es.pack
 
 # OS & editor artifacts
 .DS_Store

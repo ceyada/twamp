@@ -26,6 +26,7 @@ if not getattr(sys, "frozen", False):
 from launcher.game_patcher import (
     apply_client_patch,
     create_windows_shortcut,
+    ensure_es_loc_pack_installed,
     ensure_ru_loc_pack_installed,
     find_game_installations,
     inspect_client_patch_status,
@@ -122,21 +123,26 @@ class InstallerApp:
         self.hdr_sub_lbl = tk.Label(h_left, font=("Segoe UI", 10), bg=BG_PANEL, fg=TEXT_MUTED)
         self.hdr_sub_lbl.pack(anchor="w", pady=(4, 0))
 
-        # Top-right Language Switcher (RU | EN)
+        # Top-right Language Switcher (RU | EN | ES)
         h_right = tk.Frame(h_in, bg=BG_PANEL)
         h_right.pack(side="right", anchor="ne", pady=2)
         self.hdr_lang_lbl = tk.Label(h_right, font=("Segoe UI", 9), bg=BG_PANEL, fg=TEXT_MUTED)
         self.hdr_lang_lbl.pack(side="left", padx=(0, 6))
         self.btn_ui_ru = tk.Button(
             h_right, text="RU", command=lambda: self._set_ui_lang("ru"),
-            relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=4, cursor="hand2"
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=9, pady=4, cursor="hand2"
         )
         self.btn_ui_ru.pack(side="left", padx=(0, 3))
         self.btn_ui_en = tk.Button(
             h_right, text="EN", command=lambda: self._set_ui_lang("en"),
-            relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=4, cursor="hand2"
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=9, pady=4, cursor="hand2"
         )
-        self.btn_ui_en.pack(side="left")
+        self.btn_ui_en.pack(side="left", padx=(0, 3))
+        self.btn_ui_es = tk.Button(
+            h_right, text="ES", command=lambda: self._set_ui_lang("es"),
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=9, pady=4, cursor="hand2"
+        )
+        self.btn_ui_es.pack(side="left")
 
         # Bottom Action Bar (pack BEFORE expanding body!)
         foot = tk.Frame(self.root, bg=BG_PANEL)
@@ -212,27 +218,37 @@ class InstallerApp:
         self.ui_lang_lbl.pack(side="left")
         self.btn_c2_ru = tk.Button(
             rlang, text="Русский", command=lambda: self._set_ui_lang("ru"),
-            relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=4, cursor="hand2"
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=4, cursor="hand2"
         )
         self.btn_c2_ru.pack(side="left", padx=(8, 4))
         self.btn_c2_en = tk.Button(
             rlang, text="English", command=lambda: self._set_ui_lang("en"),
-            relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=4, cursor="hand2"
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=4, cursor="hand2"
         )
-        self.btn_c2_en.pack(side="left", padx=(0, 22))
+        self.btn_c2_en.pack(side="left", padx=(0, 4))
+        self.btn_c2_es = tk.Button(
+            rlang, text="Español", command=lambda: self._set_ui_lang("es"),
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=4, cursor="hand2"
+        )
+        self.btn_c2_es.pack(side="left", padx=(0, 18))
 
         self.game_lang_lbl = tk.Label(rlang, font=("Segoe UI", 10), bg=BG_PANEL, fg=TEXT_MAIN)
         self.game_lang_lbl.pack(side="left")
         self.btn_gl_ru = tk.Button(
             rlang, text="Русский (RU)", command=lambda: self._set_game_lang("ru", user_clicked=True),
-            relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=4, cursor="hand2"
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=4, cursor="hand2"
         )
         self.btn_gl_ru.pack(side="left", padx=(8, 4))
         self.btn_gl_en = tk.Button(
             rlang, text="English (EN)", command=lambda: self._set_game_lang("en", user_clicked=True),
-            relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=4, cursor="hand2"
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=4, cursor="hand2"
         )
-        self.btn_gl_en.pack(side="left")
+        self.btn_gl_en.pack(side="left", padx=(0, 4))
+        self.btn_gl_es = tk.Button(
+            rlang, text="Español (ES)", command=lambda: self._set_game_lang("es", user_clicked=True),
+            relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=4, cursor="hand2"
+        )
+        self.btn_gl_es.pack(side="left")
 
         r2 = tk.Frame(c2_in, bg=BG_PANEL)
         r2.pack(fill="x", pady=(6, 8))
@@ -302,6 +318,7 @@ class InstallerApp:
             self._game_lang_touched = True
         self._style_toggle(self.btn_gl_ru, self.game_lang == "ru")
         self._style_toggle(self.btn_gl_en, self.game_lang == "en")
+        self._style_toggle(self.btn_gl_es, self.game_lang == "es")
 
     def _apply_translations(self):
         self.root.title(self._t("app_title_installer"))
@@ -311,10 +328,13 @@ class InstallerApp:
 
         self._style_toggle(self.btn_ui_ru, self.lang == "ru")
         self._style_toggle(self.btn_ui_en, self.lang == "en")
+        self._style_toggle(self.btn_ui_es, self.lang == "es")
         self._style_toggle(self.btn_c2_ru, self.lang == "ru")
         self._style_toggle(self.btn_c2_en, self.lang == "en")
+        self._style_toggle(self.btn_c2_es, self.lang == "es")
         self._style_toggle(self.btn_gl_ru, self.game_lang == "ru")
         self._style_toggle(self.btn_gl_en, self.game_lang == "en")
+        self._style_toggle(self.btn_gl_es, self.game_lang == "es")
 
         self.c1_title_lbl.config(text=self._t("inst_c1_title"))
         self.find_btn.config(text=self._t("inst_btn_find"))
@@ -325,6 +345,7 @@ class InstallerApp:
         self.game_lang_lbl.config(text=self._t("inst_game_lang_lbl"))
         self.btn_gl_ru.config(text=self._t("glang_ru_btn"))
         self.btn_gl_en.config(text=self._t("glang_en_btn"))
+        self.btn_gl_es.config(text=self._t("glang_es_btn"))
         self.srv_lbl.config(text=self._t("inst_srv_lbl"))
         self.srv_hint_lbl.config(text=self._t("inst_srv_hint"))
 
@@ -436,6 +457,10 @@ class InstallerApp:
                     installed_ru = ensure_ru_loc_pack_installed(gdir)
                     if installed_ru:
                         self._append_log(self._t("inst_log_ru_pack"))
+                if self.ru_loc_var.get() or self.game_lang == "es":
+                    installed_es = ensure_es_loc_pack_installed(gdir)
+                    if installed_es:
+                        self._append_log(self._t("inst_log_es_pack"))
 
                 # Save launcher configuration, language preferences & default server
                 cfg = load_launcher_config()

@@ -33,10 +33,12 @@ COMPANION_FILES = ("online_platform_netease.Release.dll", "twa_mod.dll", "twa_mo
 LEGACY_NETEASE_DLLS = ("npl-base.dll", "npl-sdk.dll")
 BUILTIN_RU_PACK = "twa_loc_ru.pack"
 CUSTOM_RU_PACK = "local_ru_custom.pack"
+BUILTIN_ES_PACK = "twa_loc_es.pack"
+CUSTOM_ES_PACK = "local_es_custom.pack"
 
 
 def inspect_game_localization(game_dir: str) -> dict[str, Any]:
-    """Detects available Russian localization packs in `<game_dir>/data/` and bundled `client_patch/`."""
+    """Detects available Russian and Spanish localization packs in `<game_dir>/data/` and bundled `client_patch/`."""
     data_dir = os.path.join(game_dir, "data") if game_dir else ""
     custom_path = os.path.join(data_dir, CUSTOM_RU_PACK) if data_dir else ""
     builtin_dst = os.path.join(data_dir, BUILTIN_RU_PACK) if data_dir else ""
@@ -61,12 +63,40 @@ def inspect_game_localization(game_dir: str) -> dict[str, Any]:
         active_pack = BUILTIN_RU_PACK
         source = "builtin"
 
+    # Spanish localization detection
+    es_custom_path = os.path.join(data_dir, CUSTOM_ES_PACK) if data_dir else ""
+    es_legacy = os.path.join(data_dir, "local_es.pack") if data_dir else ""
+    es_builtin_dst = os.path.join(data_dir, BUILTIN_ES_PACK) if data_dir else ""
+    es_builtin_src = os.path.join(get_patch_dir(), BUILTIN_ES_PACK)
+
+    has_es_custom = bool(es_custom_path and os.path.isfile(es_custom_path))
+    has_es_legacy = bool(es_legacy and os.path.isfile(es_legacy))
+    has_es_builtin_installed = bool(es_builtin_dst and os.path.isfile(es_builtin_dst))
+    has_es_builtin_bundled = os.path.isfile(es_builtin_src)
+
+    active_es_pack = ""
+    es_source = "none"
+    if has_es_custom:
+        active_es_pack = CUSTOM_ES_PACK
+        es_source = "custom"
+    elif has_es_legacy:
+        active_es_pack = "local_es.pack"
+        es_source = "custom"
+    elif has_es_builtin_installed:
+        active_es_pack = BUILTIN_ES_PACK
+        es_source = "builtin"
+
     return {
         "has_custom": has_custom or has_legacy,
         "has_builtin_installed": has_builtin_installed,
         "has_builtin_bundled": has_builtin_bundled,
         "active_ru_pack": active_pack,
         "source": source,
+        "has_es_custom": has_es_custom or has_es_legacy,
+        "has_es_builtin_installed": has_es_builtin_installed,
+        "has_es_builtin_bundled": has_es_builtin_bundled,
+        "active_es_pack": active_es_pack,
+        "es_source": es_source,
     }
 
 
@@ -91,6 +121,38 @@ def ensure_ru_loc_pack_installed(game_dir: str) -> str | None:
             shutil.copy2(src, dst)
         return BUILTIN_RU_PACK
     return BUILTIN_RU_PACK if os.path.isfile(dst) else None
+
+
+def ensure_es_loc_pack_installed(game_dir: str) -> str | None:
+    """
+    Ensures the built-in Spanish localization pack (`twa_loc_es.pack`) is copied/updated
+    into `<game_dir>/data/`. Returns the pack basename to mount in `User.script.txt`, or None.
+    """
+    if not is_valid_game_dir(game_dir):
+        return None
+    data_dir = os.path.join(game_dir, "data")
+    for custom_name in (CUSTOM_ES_PACK, "local_es.pack"):
+        if os.path.isfile(os.path.join(data_dir, custom_name)):
+            return custom_name
+
+    src = os.path.join(get_patch_dir(), BUILTIN_ES_PACK)
+    dst = os.path.join(data_dir, BUILTIN_ES_PACK)
+    if os.path.isfile(src):
+        needs_copy = not os.path.isfile(dst) or sha256_file(src) != sha256_file(dst)
+        if needs_copy:
+            shutil.copy2(src, dst)
+        return BUILTIN_ES_PACK
+    return BUILTIN_ES_PACK if os.path.isfile(dst) else None
+
+
+def ensure_game_loc_pack_installed(game_dir: str, game_language: str) -> str | None:
+    """Installs and returns the active localization `.pack` for `'ru'` or `'es'`, or `None` for `'en'`."""
+    code = str(game_language or "en").strip().lower()
+    if code == "ru":
+        return ensure_ru_loc_pack_installed(game_dir)
+    if code == "es":
+        return ensure_es_loc_pack_installed(game_dir)
+    return None
 
 
 def install_external_ru_pack(game_dir: str, src_pack_path: str) -> str:

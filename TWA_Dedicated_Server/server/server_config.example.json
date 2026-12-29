@@ -49,6 +49,13 @@
     "sessions_max_per_player": 5,
     "audit_log_retention_days": 90
   },
+  "updates": {
+    "repo": "ceyada/twamp",
+    "auto_check_enabled": true,
+    "auto_install_enabled": false,
+    "check_interval_minutes": 60,
+    "wait_for_empty_battles": true
+  },
   "monetization": {
     "admin_panel_enabled": true,
     "admin_api_key": "CHANGE_ME_ADMIN_SECRET_KEY",

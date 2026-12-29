@@ -67,6 +67,13 @@ DEFAULT_CONFIG = {
         "sessions_max_per_player": 5,
         "audit_log_retention_days": 90,
     },
+    "updates": {
+        "repo": "ceyada/twamp",
+        "auto_check_enabled": True,
+        "auto_install_enabled": False,
+        "check_interval_minutes": 60,
+        "wait_for_empty_battles": True,
+    },
     "monetization": {
         "admin_panel_enabled": True,
         "admin_api_key": "CHANGE_ME_ADMIN_SECRET_KEY",
@@ -83,6 +90,7 @@ def load_server_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
     cfg["monetization"] = dict(DEFAULT_CONFIG["monetization"])
     cfg["maintenance"] = dict(DEFAULT_CONFIG["maintenance"])
+    cfg["updates"] = dict(DEFAULT_CONFIG["updates"])
     cfg_path = SERVER_CONFIG_PATH
     if not os.path.exists(cfg_path):
         example_path = os.path.join(SERVER_DIR, "server_config.example.json")
@@ -99,6 +107,7 @@ def load_server_config() -> dict:
                 user_cfg = json.load(f)
             mon_user = user_cfg.get("monetization")
             maint_user = user_cfg.get("maintenance")
+            upd_user = user_cfg.get("updates")
             cfg.update(user_cfg)
             if isinstance(mon_user, dict):
                 merged_mon = dict(DEFAULT_CONFIG["monetization"])
@@ -108,6 +117,10 @@ def load_server_config() -> dict:
                 merged_maint = dict(DEFAULT_CONFIG["maintenance"])
                 merged_maint.update(maint_user)
                 cfg["maintenance"] = merged_maint
+            if isinstance(upd_user, dict):
+                merged_upd = dict(DEFAULT_CONFIG["updates"])
+                merged_upd.update(upd_user)
+                cfg["updates"] = merged_upd
         except Exception:
             pass
 
