@@ -167,12 +167,23 @@ TWA_DROPDOWN_END, TWA_CHAR_PX = 371, 8
 
 local function adopt_from(template, holder_name, child_name)
   local top = m_root:Find("top_frame")
-  local holder = m_root:CreateComponent(holder_name, template)
+  if not top then error("no top_frame") end
+  local existing_top = UIComponent(top):Find(child_name)
+  if existing_top then
+    return UIComponent(existing_top)
+  end
+  local holder = m_root:Find(holder_name) or m_root:CreateComponent(holder_name, template)
   local child = holder and UIComponent(holder):Find(child_name)
-  if not (top and child) then error("no " .. child_name .. " in " .. template) end
+  if not child then error("no " .. child_name .. " in " .. template) end
   UIComponent(top):Adopt(child)
   UIComponent(holder):SetVisible(false)
   return UIComponent(child)
+end
+
+local function find_or_create(name, template)
+  local existing = m_root and m_root:Find(name)
+  if existing then return existing end
+  return m_root:CreateComponent(name, template)
 end
 
 local function label(text)
@@ -209,7 +220,7 @@ local function set_basic_btn_text(btn, cache_key, full_txt, locked)
 end
 
 local function make_basic_btn(name, w, h, prio)
-  local raw = m_root:CreateComponent(name, "ui/templates/basic_button")
+  local raw = find_or_create(name, "ui/templates/basic_button")
   if not raw then error("no basic_button for " .. name) end
   local btn = UIComponent(raw)
   btn:PropagatePriority(prio or 100)
@@ -236,7 +247,7 @@ local function checkboxes()
   if not twa_boxes then
     twa_boxes = {}
     for _, mode in ipairs(MODES) do
-      local box = m_root:CreateComponent("twa_mode_" .. mode[1], "ui/templates/checkbox")
+      local box = find_or_create("twa_mode_" .. mode[1], "ui/templates/checkbox")
       if not box then twa_boxes = nil error("no checkbox template") end
       twa_boxes[mode[1]] = UIComponent(box)
       twa_boxes[mode[1]]:PropagatePriority(100)
@@ -247,9 +258,12 @@ local function checkboxes()
     box:SetDockingPoint(0, 0)
     box:Resize(146, 36)
     box:SetInteractive(true)
-    local lbl = UIComponent(box:Find("label_tx"))
-    lbl:Resize(118, 36)
-    lbl:SetInteractive(false)
+    local lbl_raw = box:Find("label_tx")
+    if lbl_raw then
+      local lbl = UIComponent(lbl_raw)
+      lbl:Resize(118, 36)
+      lbl:SetInteractive(false)
+    end
     if mode[1] == "territory" then
       box:SetTooltipText(tr(
         "Режим «Территория» (респавн отрядов и захват точек). Работает в PvP и против ИИ.",
@@ -267,14 +281,23 @@ local function checkboxes()
   return twa_boxes
 end
 
-local function ticked(box) return box:CurrentState():find("selected") ~= nil end
+local function safe_state(comp)
+  if not comp then return "" end
+  local ok, st = pcall(function() return comp:CurrentState() end)
+  return (ok and type(st) == "string") and st or ""
+end
+
+local function ticked(box)
+  return safe_state(box):find("selected") ~= nil
+end
 
 local function set_box_checked(box, on, locked)
+  local st = safe_state(box)
   local target = locked and (on and "selected_inactive" or "inactive") or (on and "selected" or "active")
-  if ticked(box) ~= on or (locked and not box:CurrentState():find("inactive")) or (not locked and box:CurrentState():find("inactive")) then
-    box:SetState(target)
+  if (st:find("selected") ~= nil) ~= on or (locked and not st:find("inactive")) or (not locked and st:find("inactive")) then
+    pcall(function() box:SetState(target) end)
   end
-  box:SetDisabled(locked)
+  pcall(function() box:SetDisabled(locked) end)
 end
 
 -- Map Filter Toggle Button (`[ MAPS: All (16) v ]`)
@@ -325,7 +348,7 @@ local PANEL_W, PANEL_H = 426, 366
 
 local function ensure_map_submenu()
   if not twa_map_panel then
-    local bg = m_root:CreateComponent("twa_map_panel", "ui/templates/background_for_dialogue_box")
+    local bg = find_or_create("twa_map_panel", "ui/templates/background_for_dialogue_box")
     if not bg then error("no background_for_dialogue_box template") end
     twa_map_panel = UIComponent(bg)
     twa_map_panel:PropagatePriority(140)
@@ -343,20 +366,23 @@ local function ensure_map_submenu()
 
     twa_map_chks = {}
     for _, entry in ipairs(CANONICAL_MAPS) do
-      local cb = m_root:CreateComponent("twa_mchk_" .. entry.key, "ui/templates/checkbox")
+      local cb = find_or_create("twa_mchk_" .. entry.key, "ui/templates/checkbox")
       if not cb then error("no checkbox for map " .. entry.key) end
       local c = UIComponent(cb)
       c:PropagatePriority(150)
       c:SetDockingPoint(0, 0)
       c:Resize(196, 34)
       c:SetInteractive(true)
-      local lbl = UIComponent(c:Find("label_tx"))
-      lbl:Resize(166, 34)
-      lbl:SetInteractive(false)
+      local lbl_raw = c:Find("label_tx")
+      if lbl_raw then
+        local lbl = UIComponent(lbl_raw)
+        lbl:Resize(166, 34)
+        lbl:SetInteractive(false)
+      end
       c:SetVisible(false)
       twa_map_chks[entry.bit] = c
     end
-    twa_log("twa map filter submenu created (16 checkboxes)")
+    twa_log("twa map filter submenu ready (16 checkboxes)")
   end
   -- Refresh localized texts
   local tot = popcount(twa_enabled_mask or ALL_MASK)
@@ -741,22 +767,17 @@ function twa_fast_tick()
 end
 
 twa_boxes_locked, twa_modes_shown = nil, nil
+twa_label, twa_boxes, twa_map_btn, twa_map_panel, twa_map_chks = nil, nil, nil, nil, nil
+twa_btn_all, twa_btn_hidden, twa_btn_close = nil, nil, nil
 twa_lang_code = nil
 twa_map_panel_open = false
 twa_btn_down = {}
 twa_btn_last_fire = {}
 twa_btn_texts = {}
 
-if not twa_click_registered then
-  local handler = function(ctx) twa_on_component_click(ctx) end
-  if AddEventCallBack then
-    pcall(AddEventCallBack, "ComponentLClickUp", handler)
-  end
-  if events and events.ComponentLClickUp then
-    table.insert(events.ComponentLClickUp, handler)
-  end
-  twa_click_registered = true
-end
+-- Note: Button clicks are handled cleanly by our 100ms `poll_button_clicks()` loop without
+-- hooking `ComponentLClickUp` / `events.ComponentLClickUp`, avoiding any interference with
+-- CA's `export_advice.luac` event handlers!
 
 if Timers and Timers.register_repeating then
   if not twa_timer then
@@ -769,5 +790,5 @@ if Timers and Timers.register_repeating then
     Timers.register_repeating("twa_timer_fast", 100)
     twa_timer_fast_on = true
   end
-  twa_log("twa_mod.lua v1.7 loaded (RU/EN/ES), m_root " .. tostring(m_root))
+  twa_log("twa_mod.lua v1.7.1 loaded (RU/EN/ES, safe post-battle reuse), m_root " .. tostring(m_root))
 end

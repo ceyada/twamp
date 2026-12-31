@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable
 
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 DEFAULT_GITHUB_REPO = "ceyada/twamp"
 
 _SEMVER_RE = re.compile(r"v?(\d+)\.(\d+)(?:\.(\d+))?")

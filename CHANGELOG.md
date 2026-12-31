@@ -1,5 +1,25 @@
 # Что нового / Changelog
 
+## v1.7.1 — Фикс краша при сборе ежедневных заданий (`button_claim`) и стабильный перезапуск `twa_mod.lua` после боя
+
+### Что нового (RU)
+- **Исправлен краш `0xC0000005` при нажатии «ЗАБРАТЬ» (`button_claim`) в ежедневных заданиях (`online_platform_netease.Release.dll`):**
+  - В движке CA build `35732` по адресу `game.dll+0x182741` (Lua-функция `IsComponentType`) при клике по динамически скрываемым кнопкам (`button_claim` после боя) происходило разыменование нулевого указателя `mov eax, [ecx]` (`ECX == NULL`).
+  - Добавлена безопасная 6-байтная runtime NULL-защита в `online_platform_netease.Release.dll` (без изменения `game.dll` на диске), возвращающая `false` вместо падения клиента.
+- **Исправлена ошибка `twa_mod.lua:270` при возврате из боя в ангар (`twa_mod.lua` v1.7.1):**
+  - Добавлен безопасный повторный поиск существующих виджетов (`m_root:Find(...)`) перед `CreateComponent`, защищён вызов `CurrentState()` и убран лишний перехват `ComponentLClickUp` (клики по кнопкам фильтра карт полностью обрабатываются безопасным 100мс-поллером без вмешательства в `export_advice.luac`).
+- **Улучшен серверный сбор наград `/v3/claim_mission_reward` (`profile_handler.py`, `database.py`):**
+  - Поддержка вложенного `request.mission_key`, возврат точных событий начисления Серебра и Свободного опыта (`events` + `saved`) и XMPP-уведомление `profile_updated` — в игре сразу всплывает нативное окно «ПОЛУЧЕНО» (`ПРИНЯТЬ ВСЕ`).
+- **Проверки:** живой тест клика **`ЗАБРАТЬ`** в `Arena.exe` (0 крашей, нативное окно наград, 0 ошибок в `twa_mod.log`) + **15/15** автотестов сервера.
+
+### What's New (EN)
+- **Fixed `0xC0000005` crash when claiming Daily Missions (`button_claim`) (`online_platform_netease.Release.dll`):** Added a 6-byte runtime NULL-guard for CA build `35732`'s `IsComponentType` (`game.dll+0x182741`) so clicking dynamically-destroyed UI buttons safely returns Lua `false` instead of dereferencing NULL (zero changes to on-disk `game.dll`).
+- **Fixed post-battle reload error in `twa_mod.lua` v1.7.1:** Reuses existing `m_root` widgets cleanly after returning from battle, guards `CurrentState()`, and removes redundant `ComponentLClickUp` hook interference with `export_advice.luac`.
+- **Enhanced `/v3/claim_mission_reward`:** Accepts nested `request.mission_key`, returns exact Silver + Free XP `events` deltas + `saved`, and pushes XMPP `profile_updated` so the native reward popup displays immediately.
+- **Verified live** in `Arena.exe` (zero crash, native reward popup confirmed) + **15/15** server self-checks PASS.
+
+---
+
 ## v1.7.0 — Полная локализация на испанский язык (ES: игра + лаунчер + Lua + веб-панели) и автообновления с GitHub (Сервер + Лаунчер)
 
 ### Что нового (RU)

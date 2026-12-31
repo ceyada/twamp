@@ -1129,7 +1129,17 @@ async def main():
                 i18n_js = await r.text()
                 assert r.status == 200 and "EXACT_ES" in i18n_js and "Автообновление сервера с GitHub" in i18n_js
 
-            # 15d. Launcher 3-language i18n parity (`RU == EN == ES`) & Launcher updater semver check
+            # 15d. Daily mission claim (`/v3/claim_mission_reward` with nested `request.mission_key`) awards Silver & Free XP
+            live_db.award_battle_rewards(10001, won=True, commander_key="rom_germanicus")
+            async with http.post(
+                f"{base}/v3/claim_mission_reward",
+                json={"headers": {"user_id": "10001", "key": tok1}, "request": {"mission_key": "mission_pb_small"}},
+            ) as r:
+                clm = await r.json()
+                assert r.status == 200 and clm.get("result") == "ok" and len(clm.get("events") or []) >= 2
+                assert not any(m["key"] == "mission_pb_small" for m in (clm.get("missions") or []))
+
+            # 15e. Launcher 3-language i18n parity (`RU == EN == ES`) & Launcher updater semver check
             if os.path.isdir(launcher_root):
                 if launcher_root not in sys.path:
                     sys.path.insert(0, launcher_root)

@@ -2690,6 +2690,8 @@ class ArenaDatabase:
         meta = get_catalog_meta()
         currencies = meta["currencies"]
         now = int(time.time())
+        events: list[dict[str, Any]] = []
+        saved_ts = int(time.time() * 1000)
         with _DB_LOCK, self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM daily_missions WHERE user_id = ? AND mission_key = ? AND claimed = 0",
@@ -2700,19 +2702,61 @@ class ArenaDatabase:
                     "UPDATE daily_missions SET claimed = 1 WHERE user_id = ? AND mission_key = ?",
                     (user_id, mission_key),
                 )
-                conn.execute(
-                    "UPDATE profile_records SET quantity = quantity + ?, updated_at = ? WHERE user_id = ? AND item_id = ? AND parent_id = '0'",
-                    (int(row["reward_silver"]), now, user_id, currencies["silver_cents"]),
-                )
-                conn.execute(
-                    "UPDATE profile_records SET quantity = quantity + ?, updated_at = ? WHERE user_id = ? AND item_id = ? AND parent_id = '0'",
-                    (int(row["reward_fxp"]), now, user_id, currencies["free_xp_cents"]),
-                )
+                r_sil = int(row["reward_silver"])
+                r_fxp = int(row["reward_fxp"])
+                if r_sil > 0:
+                    conn.execute(
+                        "UPDATE profile_records SET quantity = quantity + ?, updated_at = ? WHERE user_id = ? AND item_id = ? AND parent_id = '0'",
+                        (r_sil, now, user_id, currencies["silver_cents"]),
+                    )
+                    sil_rec = conn.execute(
+                        "SELECT rec_id, quantity FROM profile_records WHERE user_id = ? AND item_id = ? AND parent_id = '0' LIMIT 1",
+                        (user_id, currencies["silver_cents"]),
+                    ).fetchone()
+                    if sil_rec:
+                        events.append(
+                            {
+                                "profile_record_id": int(sil_rec["rec_id"]),
+                                "parent_id": 0,
+                                "item_id": int(currencies["silver_cents"]),
+                                "receiving_item_id": int(currencies["silver_cents"]),
+                                "quantity": int(sil_rec["quantity"]),
+                                "quantity_delta": r_sil,
+                                "currency_quantity": 0,
+                            }
+                        )
+                if r_fxp > 0:
+                    conn.execute(
+                        "UPDATE profile_records SET quantity = quantity + ?, updated_at = ? WHERE user_id = ? AND item_id = ? AND parent_id = '0'",
+                        (r_fxp, now, user_id, currencies["free_xp_cents"]),
+                    )
+                    fxp_rec = conn.execute(
+                        "SELECT rec_id, quantity FROM profile_records WHERE user_id = ? AND item_id = ? AND parent_id = '0' LIMIT 1",
+                        (user_id, currencies["free_xp_cents"]),
+                    ).fetchone()
+                    if fxp_rec:
+                        events.append(
+                            {
+                                "profile_record_id": int(fxp_rec["rec_id"]),
+                                "parent_id": 0,
+                                "item_id": int(currencies["free_xp_cents"]),
+                                "receiving_item_id": int(currencies["free_xp_cents"]),
+                                "quantity": int(fxp_rec["quantity"]),
+                                "quantity_delta": r_fxp,
+                                "currency_quantity": 0,
+                            }
+                        )
                 conn.execute(
                     "UPDATE profiles SET saved = MAX(saved + 1, ?) WHERE user_id = ?",
-                    (int(time.time() * 1000), user_id),
+                    (saved_ts, user_id),
                 )
-        return self.get_missions_state(user_id)
+                p_row = conn.execute("SELECT saved FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
+                if p_row:
+                    saved_ts = int(p_row["saved"])
+        state = self.get_missions_state(user_id)
+        state["saved"] = saved_ts
+        state["events"] = events
+        return state
 
     def reroll_or_cancel_mission(self, user_id: int, mission_key: str) -> dict[str, Any]:
         with _DB_LOCK, self._connect() as conn:

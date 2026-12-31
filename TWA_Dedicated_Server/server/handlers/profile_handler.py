@@ -165,10 +165,25 @@ async def handle_missions(request: web.Request) -> web.Response:
     user = resolve_request_user(request, body)
     uid = int(user["user_id"])
     path = request.path.lower()
-    mkey = str(body.get("mission_key") or body.get("key") or "")
+    req_obj = body.get("request") if isinstance(body.get("request"), dict) else {}
+    mkey = str(
+        body.get("mission_key")
+        or req_obj.get("mission_key")
+        or body.get("key")
+        or req_obj.get("key")
+        or ""
+    ).strip()
 
     if "claim" in path and mkey:
         state = db.claim_mission_reward(uid, mkey)
+        xmpp = request.app.get("xmpp")
+        if xmpp:
+            await xmpp.push_subject_notification(
+                str(uid),
+                sender="caprofile.xmpp.twa",
+                subject="profile_updated",
+                body="",
+            )
     elif ("reroll" in path or "cancel" in path) and mkey:
         state = db.reroll_or_cancel_mission(uid, mkey)
     else:

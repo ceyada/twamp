@@ -1107,6 +1107,74 @@ static void apply_classic_ai_null_guard() {
     VirtualProtect(pJe, 0x30, oldProt, &dummy);
 }
 
+// ---------------------------------------------------------------------------
+// Runtime Fix for CA Build 35732 `IsComponentType` NULL Dereference (`game.dll+0x182741`)
+// ---------------------------------------------------------------------------
+// When clicking dynamically-destroyed UI buttons (e.g. `button_claim` on Daily Missions
+// right after returning from battle), `export_advice.luac` invokes `IsComponentType(ctx, name)`
+// on `ComponentLClickUp`. At `game.dll+0x182721`, `0x108dc530` writes `NULL` into `[ebp-8]`
+// if the Lua context holds nil/destroyed component, and `game.dll+0x182741` immediately executes
+// `mov eax, [ecx]` (`0xC0000005`). This trampoline safely returns Lua `false` when `ecx == NULL`
+// while preserving 100% identical vanilla behavior when `ecx != NULL` and keeping game.dll untouched!
+static void apply_is_component_type_null_guard() {
+    static std::atomic<bool> patched{false};
+    if (patched.exchange(true)) return;
+
+    HMODULE hGame = GetModuleHandleA("game.dll");
+    if (!hGame) return;
+
+    auto* base = reinterpret_cast<uint8_t*>(hGame);
+    uint8_t* pSite = base + 0x182741;
+    const uint8_t origBytes[6] = {0x8B, 0x01, 0x52, 0xFF, 0x50, 0x18}; // mov eax,[ecx]; push edx; call [eax+0x18]
+
+    if (memcmp(pSite, origBytes, sizeof(origBytes)) != 0) return;
+
+    auto* stub = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE)
+    );
+    if (!stub) return;
+
+    uint8_t* pResume = base + 0x182747;
+    uint8_t* pPushBool = base + 0x2DF1C0;
+    uint8_t* pCleanup = base + 0x182766;
+
+    int pos = 0;
+    // test ecx, ecx; jz +11 (.null_path)
+    stub[pos++] = 0x85; stub[pos++] = 0xC9;
+    stub[pos++] = 0x74; stub[pos++] = 0x0B;
+    // Non-null fast path: original 6 bytes + jmp pResume
+    memcpy(stub + pos, origBytes, sizeof(origBytes));
+    pos += 6;
+    stub[pos++] = 0xE9;
+    int32_t relResume = static_cast<int32_t>(pResume - (stub + pos + 4));
+    memcpy(stub + pos, &relResume, 4);
+    pos += 4;
+    // .null_path (offset 15): push 0; push esi; call pPushBool; add esp, 8; jmp pCleanup
+    stub[pos++] = 0x6A; stub[pos++] = 0x00;
+    stub[pos++] = 0x56;
+    stub[pos++] = 0xE8;
+    int32_t relPushBool = static_cast<int32_t>(pPushBool - (stub + pos + 4));
+    memcpy(stub + pos, &relPushBool, 4);
+    pos += 4;
+    stub[pos++] = 0x83; stub[pos++] = 0xC4; stub[pos++] = 0x08;
+    stub[pos++] = 0xE9;
+    int32_t relCleanup = static_cast<int32_t>(pCleanup - (stub + pos + 4));
+    memcpy(stub + pos, &relCleanup, 4);
+    pos += 4;
+
+    FlushInstructionCache(GetCurrentProcess(), stub, static_cast<SIZE_T>(pos));
+
+    DWORD oldProt = 0;
+    if (!VirtualProtect(pSite, 16, PAGE_EXECUTE_READWRITE, &oldProt)) return;
+    pSite[0] = 0xE9;
+    int32_t relStub = static_cast<int32_t>(stub - (pSite + 5));
+    memcpy(pSite + 1, &relStub, 4);
+    pSite[5] = 0x90; // nop
+    FlushInstructionCache(GetCurrentProcess(), pSite, 16);
+    DWORD dummy = 0;
+    VirtualProtect(pSite, 16, oldProt, &dummy);
+}
+
 static void load_twa_mod_plugin() {
     static std::atomic<bool> loaded{false};
     if (loaded.exchange(true)) return;
@@ -1141,6 +1209,7 @@ public:
     bool init() override {
         if (initialized_) return true;
         apply_classic_ai_null_guard();
+        apply_is_component_type_null_guard();
         load_twa_mod_plugin();
         WSADATA wsa = {};
         if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) wsa_started_ = true;
