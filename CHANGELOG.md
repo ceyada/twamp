@@ -1,5 +1,21 @@
 # Что нового / Changelog
 
+## v1.7.3 — Фикс слёта кнопок режимов и фильтра карт в ангаре после возврата из боя (`twa_mod.lua`)
+
+### Что нового (RU)
+- **Исправлен баг после боя, при котором пропадали галочки режимов (`Территория` / `Классика`), кнопка `КАРТЫ` уезжала в центр экрана и переставала реагировать на клики (`twa_mod.lua` v1.7.3):**
+  - Выявлена точная причина на уровне движка `game.dll` (`0x102DED90`): после возврата из боя `twa_timer_tick` срабатывал раньше `twa_timer_fast`, когда `twa_boxes_locked` ещё была `nil`, и `box:SetDisabled(nil)` сбрасывал внутренний флаг валидности Lua-обёртки движка (`byte [wrapper+4] = 0`). После этого все дальнейшие вызовы `m_root:Find("top_frame")` и таймеры `twa_timer_tick` / `twa_timer_fast` переставали работать до перезапуска игры.
+  - Переменная `twa_boxes_locked` теперь всегда инициализируется как `false`, во все вызовы C++ `UIComponent` (`SetDisabled`, `SetVisible`, `SetState`, `SetStateText`, `SetTooltipText`) передаются строго типизированные значения (никогда `nil`), добавлена проверка готовности `top_frame` / `play_button` до создания виджетов, а `twa_timer_fast` регистрируется раньше `twa_timer_tick`.
+- **Проверки:** живой сквозной тест в `Arena.exe` (**ангар → 3D-бой → выход обратно в ангар → клик по `КАРТЫ: ВСЕ (16) ▾`** — галочки режимов и кнопка карт на своих местах, подменю 16 карт открывается, `0` ошибок в `twa_mod.log`) + **15/15** автотестов сервера.
+
+### What's New (EN)
+- **Fixed post-battle Hangar UI corruption where mode checkboxes vanished and the Maps button floated to screen center unresponsive (`twa_mod.lua` v1.7.3):**
+  - Root-caused in `game.dll` (`0x102DED90`): returning from battle caused `twa_timer_tick` to fire before `twa_timer_fast` while `twa_boxes_locked` was still `nil`, passing `nil` into `box:SetDisabled(nil)` and permanently clearing CA's internal `LuaWrapper->valid` flag (`byte [wrapper+4] = 0`), breaking `m_root:Find("top_frame")` and halting both Lua timer callbacks for the rest of the session.
+  - Initialized `twa_boxes_locked = false`, enforced strict boolean/string typing across every `UIComponent` C++ binding call, guarded widget creation until `top_frame` / `play_button` are mounted, and registered `twa_timer_fast` ahead of `twa_timer_tick`.
+- **Verified live** in `Arena.exe` (Hangar → 3D battle → return to Hangar → click `MAPS` button → 16-map submenu opens cleanly with `0` Lua errors) + **15/15** server self-checks PASS.
+
+---
+
 ## v1.7.2 — Исправление автообновления и перезапуска `TWA_Launcher.exe` на Windows
 
 ### Что нового (RU)

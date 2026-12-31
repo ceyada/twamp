@@ -1,4 +1,4 @@
--- Total War: Arena — Open Multiplayer In-Game Mode & Multi-Map Filter (`twa_mod.lua` v1.7)
+-- Total War: Arena — Open Multiplayer In-Game Mode & Multi-Map Filter (`twa_mod.lua` v1.7.3)
 -- Runs inside frontend_scripted.lua's Lua 5.1 environment via `twa_mod.dll`.
 -- Provides:
 --   1. Live Mode Checkboxes (`Territory` / `Classic`) next to PLAY
@@ -203,19 +203,27 @@ local function label(text)
   return twa_label
 end
 
+local function safe_state(comp)
+  if not comp then return "" end
+  local ok, st = pcall(function() return comp:CurrentState() end)
+  return (ok and type(st) == "string") and st or ""
+end
+
 -- Helper to style a native `basic_button` and keep text consistent across active/hover/down/inactive
 local function set_basic_btn_text(btn, cache_key, full_txt, locked)
   if not btn then return end
+  full_txt = tostring(full_txt or "")
+  locked = (locked == true)
   if twa_btn_texts[cache_key] == full_txt then return end
-  local cur_st = btn:CurrentState()
-  if not cur_st or cur_st == "" or cur_st == "NewState" then cur_st = "active" end
+  local cur_st = safe_state(btn)
+  if cur_st == "" or cur_st == "NewState" then cur_st = "active" end
   for _, st in ipairs({"active", "hover", "down", "inactive"}) do
     pcall(function()
       btn:SetState(st)
       btn:SetStateText(full_txt)
     end)
   end
-  btn:SetState(locked and "inactive" or cur_st)
+  pcall(function() btn:SetState(locked and "inactive" or cur_st) end)
   twa_btn_texts[cache_key] = full_txt
 end
 
@@ -281,17 +289,14 @@ local function checkboxes()
   return twa_boxes
 end
 
-local function safe_state(comp)
-  if not comp then return "" end
-  local ok, st = pcall(function() return comp:CurrentState() end)
-  return (ok and type(st) == "string") and st or ""
-end
-
 local function ticked(box)
   return safe_state(box):find("selected") ~= nil
 end
 
 local function set_box_checked(box, on, locked)
+  if not box then return end
+  on = (on == true)
+  locked = (locked == true)
   local st = safe_state(box)
   local target = locked and (on and "selected_inactive" or "inactive") or (on and "selected" or "active")
   if (st:find("selected") ~= nil) ~= on or (locked and not st:find("inactive")) or (not locked and st:find("inactive")) then
@@ -394,7 +399,8 @@ local function ensure_map_submenu()
   for _, entry in ipairs(CANONICAL_MAPS) do
     local c = twa_map_chks[entry.bit]
     if c then
-      UIComponent(c:Find("label_tx")):SetStateText(map_label(entry))
+      local ltx = c:Find("label_tx")
+      if ltx then UIComponent(ltx):SetStateText(map_label(entry)) end
       local allowed = has_bit(en_mask, entry.bit)
       local sname = map_short_name(entry)
       c:SetTooltipText(allowed
@@ -429,7 +435,7 @@ end
 
 local function layout_map_submenu()
   if not twa_map_panel then return end
-  local vis = twa_map_panel_open and (not twa_boxes_locked)
+  local vis = (twa_map_panel_open == true) and (twa_boxes_locked ~= true)
   twa_map_panel:SetVisible(vis)
   twa_btn_all:SetVisible(vis)
   twa_btn_hidden:SetVisible(vis)
@@ -490,7 +496,7 @@ local function queued()
 end
 
 local function lock_controls()
-  local locked = queued()
+  local locked = (queued() == true)
   if locked == twa_boxes_locked then return end
   twa_boxes_locked = locked
   if locked and twa_map_panel_open then
@@ -520,7 +526,7 @@ local function send_current_prefs()
 end
 
 local function show_prefs(boxes, reply)
-  local locked = twa_boxes_locked
+  local locked = (twa_boxes_locked == true)
   for mode, box in pairs(boxes) do
     local on = reply:find('"' .. mode .. '"') ~= nil
     set_box_checked(box, on, locked)
@@ -599,7 +605,8 @@ local function layout_controls(body)
   local x, y = play_x - TWA_PLAY_GAP - n * TWA_BOX_STEP, TWA_BOX_Y
   if x < TWA_TABS_END then x, y = math.max(x, 0), TWA_BOX_Y_LOW end
   for _, mode in ipairs(MODES) do
-    local box, visible = twa_boxes[mode[1]], n > 0 and allowed[mode[1]] or false
+    local box = twa_boxes[mode[1]]
+    local visible = (n > 0) and (allowed[mode[1]] == true)
     box:SetVisible(visible)
     if visible then
       box:MoveTo(x, y)
@@ -621,7 +628,8 @@ local function box_texts(body)
     local cnt = tonumber(modes:match('"' .. mode[1] .. '":(%d+)'))
     local mname = mode_display(mode)
     local text = cnt and string.format("%s  %d", mname, cnt) or mname
-    UIComponent(twa_boxes[mode[1]]:Find("label_tx")):SetStateText(text)
+    local ltx = twa_boxes[mode[1]] and twa_boxes[mode[1]]:Find("label_tx")
+    if ltx then UIComponent(ltx):SetStateText(text) end
   end
 end
 
@@ -701,6 +709,10 @@ function twa_on_component_click(context)
 end
 
 local function tick()
+  local top_c = m_root and m_root:Find("top_frame")
+  if not (top_c and UIComponent(top_c):Find("play_button") and UIComponent(top_c):Find("top_frame_right")) then
+    return
+  end
   if twa_lang_code == nil or twa_lang_code == "en" then
     local ok, r = pcall(detect_lang)
     if ok and (r == "ru" or r == "es") and r ~= twa_lang_code then
@@ -716,8 +728,8 @@ local function tick()
     twa_enabled_mask = parse_hex_mask(en_hex, ALL_MASK)
   end
   local l = label(text)
-  l:SetStateText(text)
-  l:SetTooltipText(tooltip)
+  l:SetStateText(tostring(text or ""))
+  l:SetTooltipText(tostring(tooltip or ""))
   sync_prefs()
   layout_controls(body)
   box_texts(body)
@@ -766,7 +778,7 @@ function twa_fast_tick()
   if not ok then twa_log("twa_fast_tick rows: " .. tostring(err)) end
 end
 
-twa_boxes_locked, twa_modes_shown = nil, nil
+twa_boxes_locked, twa_modes_shown = false, nil
 twa_label, twa_boxes, twa_map_btn, twa_map_panel, twa_map_chks = nil, nil, nil, nil, nil
 twa_btn_all, twa_btn_hidden, twa_btn_close = nil, nil, nil
 twa_lang_code = nil
@@ -780,15 +792,15 @@ twa_btn_texts = {}
 -- CA's `export_advice.luac` event handlers!
 
 if Timers and Timers.register_repeating then
-  if not twa_timer then
-    function twa_timer_tick() twa_tick() end
-    Timers.register_repeating("twa_timer_tick", 1000)
-    twa_timer = true
-  end
   if not twa_timer_fast_on then
     function twa_timer_fast() twa_fast_tick() end
     Timers.register_repeating("twa_timer_fast", 100)
     twa_timer_fast_on = true
   end
-  twa_log("twa_mod.lua v1.7.1 loaded (RU/EN/ES, safe post-battle reuse), m_root " .. tostring(m_root))
+  if not twa_timer then
+    function twa_timer_tick() twa_tick() end
+    Timers.register_repeating("twa_timer_tick", 1000)
+    twa_timer = true
+  end
+  twa_log("twa_mod.lua v1.7.3 loaded (RU/EN/ES, strict-typed post-battle safe), m_root " .. tostring(m_root))
 end
