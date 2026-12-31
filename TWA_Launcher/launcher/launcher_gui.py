@@ -1992,12 +1992,19 @@ class TWALauncherApp:
         for w in self.client_checks_frame.winfo_children():
             w.destroy()
 
+        dll_text_map = {
+            "patched": self._t("chk_dll_patched"),
+            "vanilla": self._t("chk_dll_vanilla"),
+            "foreign_migratable": self._t("chk_dll_foreign"),
+            "custom": self._t("chk_dll_custom"),
+        }
+        foreign_tails = st.get("foreign_tails") or []
         items = [
             ("Arena.exe + data/", st["valid"], self._t("chk_exe_ok") if st["valid"] else self._t("chk_exe_no")),
             (
                 self._t("chk_dll_label"),
                 st["game_dll"] == "patched",
-                self._t("chk_dll_patched") if st["game_dll"] == "patched" else (self._t("chk_dll_vanilla") if st["game_dll"] == "vanilla" else st["game_dll"]),
+                dll_text_map.get(st["game_dll"], st["game_dll"]),
             ),
             (
                 self._t("chk_comp_label"),
@@ -2006,6 +2013,12 @@ class TWALauncherApp:
             ),
             ("stack_config.json", st["stack_config"], self._t("chk_stack_ok") if st["stack_config"] else self._t("chk_stack_no")),
         ]
+        if foreign_tails:
+            items.append((
+                self._t("chk_tails_label"),
+                False,
+                self._t("chk_tails_found", cnt=len(foreign_tails)),
+            ))
         for label, ok, detail in items:
             row = tk.Frame(self.client_checks_frame, bg=BG_PANEL)
             row.pack(fill="x", pady=1)

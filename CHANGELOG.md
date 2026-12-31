@@ -1,5 +1,32 @@
 # Что нового / Changelog
 
+## v1.7.4 — Авто-миграция клиентов с других лаунчеров (вкл. Ad-Arma) в 1 клик без конфликтов
+
+### Что нового (RU)
+- **Авто-перепрошивка `game.dll` после чужих лаунчеров в 1 клик без единого защищённого файла (`launcher/game_patcher.py`, `client_patch/foreign_game_dll_reverts.json`):**
+  - В открытом репозитории и лаунчере по-прежнему **0 байт** оригинальных файлов SEGA/CA: вместо хранения 24 МБ `game.dll` используется компактный 8 КБ манифест отката (`foreign_game_dll_reverts.json`, 94 диапазона) с жёсткой криптографической проверкой **SHA-256** (`reverted_sha256 == vanilla_sha256`).
+  - При установке или нажатии «Пропатчить клиент в 1 клик» патчер сначала ищет в папке игры любой чистый бэкап `game.dll.*` с оригинальным SHA-256 (`build 35732`), а если его нет — автоматически откатывает патч стороннего лаунчера (`Ad-Arma` и др.) в памяти к чистому оригиналу, сохраняет `game.dll.orig.bak`, применяет патч TWAMP и повторно сверяет итоговый **SHA-256** (с безопасной атомарной заменой и копией старого `game.dll` в `_other_launcher_backup/`).
+  - Неизвестные/повреждённые `game.dll`, которые не сходятся по SHA-256 с оригиналом, по-прежнему безопасно отклоняются без изменения файла.
+- **Автоматическая очистка «хвостов» сторонних лаунчеров без потери данных:**
+  - Восстанавливает оригинальный `data/wad.pack` из `data/wad.pack.revival` и любые `data/*.pack` из `data/*.pack.orig`.
+  - Переносит конфликтные чужие пакеты (`data/ad_arma.pack`) и сторонние прокси-DLL (`version.dll`, `winmm.dll`, `dinput8.dll`, `dxgi.dll`, `ws2_32.dll`, `winhttp.dll`, `dsound.dll`, `dbghelp.dll` — ни один из них не входит в оригинальный клиент игры) в карантинную папку `_other_launcher_backup/`.
+- **Индикация статуса авто-миграции в UI лаунчера и установщика (`RU | EN | ES`):**
+  - `TWA_Launcher.exe` и `TWA_Installer.exe` теперь показывают понятный статус `патч другого лаунчера (авто-миграция готова ✓)` и счётчик найденных хвостов вместо ошибки `custom`.
+- **Проверки:** 4 сквозных E2E-сценария миграции на реальном `game.dll` (полная миграция `Ad-Arma` без бэкапа, миграция через найденный `game.dll.revival`, строгий отказ на неизвестном бинарнике, прямой откат `restore_vanilla_backup`) + **15/15** автотестов сервера.
+
+### What's New (EN)
+- **1-Click Automatic Client Migration from Third-Party Launchers (incl. Ad-Arma) with Zero Copyrighted Files (`launcher/game_patcher.py`, `client_patch/foreign_game_dll_reverts.json`):**
+  - Keeps the open-source repository 100% free of copyrighted SEGA/CA game binaries: instead of bundling a 24 MB `game.dll`, ships a compact ~8 KB revert manifest (`foreign_game_dll_reverts.json`, 94 byte ranges) guarded by strict **SHA-256** verification (`reverted_sha256 == vanilla_sha256`).
+  - Automatically scans the game folder for any valid `game.dll.*` vanilla backup first; if none exists, reverts third-party `game.dll` patches (`Ad-Arma` build 35732) in memory back to verified vanilla SHA-256, saves `game.dll.orig.bak`, archives the previous DLL to `_other_launcher_backup/`, and atomically applies the verified TWAMP patch.
+  - Unknown/corrupted `game.dll` binaries that fail SHA-256 verification are strictly rejected without modifying the file.
+- **Automatic Third-Party Leftover Cleanup (Non-Destructive Quarantine):**
+  - Restores vanilla `data/wad.pack` from `data/wad.pack.revival` and any `data/*.pack` from `data/*.pack.orig`.
+  - Quarantines conflicting foreign packs (`data/ad_arma.pack`) and third-party root proxy DLLs (`version.dll`, `winmm.dll`, `dinput8.dll`, `dxgi.dll`, etc. — confirmed absent in vanilla Total War: Arena) into `_other_launcher_backup/`.
+- **Clear 3-Language UI Status (`RU | EN | ES`):** Both `TWA_Launcher.exe` and `TWA_Installer.exe` display `other launcher patch (1-click auto-migration ready ✓)` and leftover count instead of a generic `custom` error.
+- **Verified:** 4 E2E migration tests against real vanilla `game.dll` + **15/15** server self-checks PASS.
+
+---
+
 ## v1.7.3 — Фикс слёта кнопок режимов и фильтра карт в ангаре после возврата из боя (`twa_mod.lua`)
 
 ### Что нового (RU)

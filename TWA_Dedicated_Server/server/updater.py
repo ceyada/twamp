@@ -35,7 +35,7 @@ from server.config import BASE_DIR, SERVER_DIR, load_server_config
 
 logger = logging.getLogger("twa.updater")
 
-SERVER_VERSION = "1.7.3"
+SERVER_VERSION = "1.7.4"
 DEFAULT_GITHUB_REPO = "ceyada/twamp"
 
 # Files/prefixes inside `TWA_Dedicated_Server/server/` that MUST NEVER be overwritten by tarball updates

@@ -1187,7 +1187,24 @@ async def main():
                     assert cleanup_old_update_artifacts(fake_exe) >= 3
                     assert not os.path.exists(fake_exe + ".new") and not os.path.exists(fake_exe + ".swap.bat")
 
-            print("[OK 15/15] GitHub Auto-Updater (Server + Launcher), Spanish Maps/Web Panels & 3-Language i18n Parity")
+                # Verify foreign launcher revert manifest structure & tail cleanup safety (v1.7.4)
+                from launcher import game_patcher as l_gp
+                f_rev = l_gp.load_foreign_reverts()
+                assert f_rev and f_rev.get("format_version") == 1 and len(f_rev.get("profiles") or []) >= 1
+                assert len(f_rev["profiles"][0]["entries"]) >= 90
+                with tempfile.TemporaryDirectory() as td_mig:
+                    os.makedirs(os.path.join(td_mig, "data"))
+                    open(os.path.join(td_mig, "data", "wad.pack"), "wb").write(b"MOD_WAD")
+                    open(os.path.join(td_mig, "data", "wad.pack.revival"), "wb").write(b"ORIG_WAD")
+                    open(os.path.join(td_mig, "data", "ad_arma.pack"), "wb").write(b"MOD_AA")
+                    open(os.path.join(td_mig, "version.dll"), "wb").write(b"PROXY")
+                    assert len(l_gp.detect_foreign_launcher_tails(td_mig)) == 3
+                    l_gp.cleanup_foreign_launcher_files(td_mig)
+                    assert l_gp.detect_foreign_launcher_tails(td_mig) == []
+                    assert open(os.path.join(td_mig, "data", "wad.pack"), "rb").read() == b"ORIG_WAD"
+                    assert os.path.isfile(os.path.join(td_mig, l_gp.FOREIGN_BACKUP_DIR, "data", "ad_arma.pack"))
+
+            print("[OK 15/15] GitHub Auto-Updater (Server + Launcher), Spanish Maps/Web Panels, i18n Parity & Foreign Migration")
             print("\nALL 15 STANDALONE SERVER SELF-CHECKS PASSED!")
     finally:
         await app["matchmaker"].stop()

@@ -409,6 +409,7 @@ class InstallerApp:
         g_map = {
             "patched": self._t("inst_dll_patched"),
             "vanilla": self._t("inst_dll_vanilla"),
+            "foreign_migratable": self._t("inst_dll_foreign"),
             "custom": self._t("inst_dll_custom"),
         }
         comp_ok = sum(1 for v in st["companions"].values() if v == "installed")

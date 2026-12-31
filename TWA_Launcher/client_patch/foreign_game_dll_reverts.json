@@ -1,0 +1,423 @@
+{
+  "format_version": 1,
+  "target_vanilla_sha256": "edbe4eb58480cc7286f09be174187adf73a0dce5265d8d21fec9c5dc70923ce4",
+  "target_file_size": 24180472,
+  "profiles": [
+    {
+      "id": "ad_arma_35732",
+      "name": "Ad-Arma Launcher (build 35732)",
+      "entries": [
+        {
+          "offset": 656,
+          "orig": "328c3001"
+        },
+        {
+          "offset": 736,
+          "orig": "5c535c00"
+        },
+        {
+          "offset": 2055,
+          "fill": "cc",
+          "len": 57
+        },
+        {
+          "offset": 128422,
+          "fill": "cc",
+          "len": 42
+        },
+        {
+          "offset": 521177,
+          "fill": "cc",
+          "len": 39
+        },
+        {
+          "offset": 643473,
+          "fill": "cc",
+          "len": 47
+        },
+        {
+          "offset": 2044879,
+          "fill": "cc",
+          "len": 49
+        },
+        {
+          "offset": 2413491,
+          "fill": "cc",
+          "len": 45
+        },
+        {
+          "offset": 3097424,
+          "fill": "cc",
+          "len": 32
+        },
+        {
+          "offset": 4031384,
+          "fill": "cc",
+          "len": 40
+        },
+        {
+          "offset": 4170550,
+          "fill": "cc",
+          "len": 42
+        },
+        {
+          "offset": 4343981,
+          "orig": "742e"
+        },
+        {
+          "offset": 4344018,
+          "orig": "8b45e0eb08"
+        },
+        {
+          "offset": 4432838,
+          "orig": "a08f3111"
+        },
+        {
+          "offset": 4871961,
+          "orig": "660f6e43380f5bc0"
+        },
+        {
+          "offset": 5644998,
+          "fill": "cc",
+          "len": 42
+        },
+        {
+          "offset": 7365191,
+          "fill": "cc",
+          "len": 41
+        },
+        {
+          "offset": 7598000,
+          "orig": "08"
+        },
+        {
+          "offset": 7725570,
+          "fill": "cc",
+          "len": 46
+        },
+        {
+          "offset": 8229699,
+          "fill": "cc",
+          "len": 61
+        },
+        {
+          "offset": 8311688,
+          "fill": "cc",
+          "len": 72
+        },
+        {
+          "offset": 8515972,
+          "fill": "cc",
+          "len": 44
+        },
+        {
+          "offset": 8814582,
+          "fill": "cc",
+          "len": 42
+        },
+        {
+          "offset": 9207165,
+          "fill": "cc",
+          "len": 35
+        },
+        {
+          "offset": 10339275,
+          "fill": "cc",
+          "len": 37
+        },
+        {
+          "offset": 11355105,
+          "fill": "cc",
+          "len": 31
+        },
+        {
+          "offset": 11379553,
+          "fill": "cc",
+          "len": 31
+        },
+        {
+          "offset": 11400113,
+          "fill": "cc",
+          "len": 31
+        },
+        {
+          "offset": 12390623,
+          "orig": "e80c11ffff"
+        },
+        {
+          "offset": 12478609,
+          "orig": "e8eae50000"
+        },
+        {
+          "offset": 12790166,
+          "orig": "5d"
+        },
+        {
+          "offset": 12790189,
+          "orig": "8d5f03"
+        },
+        {
+          "offset": 12790210,
+          "orig": "8d4f01"
+        },
+        {
+          "offset": 12790237,
+          "orig": "8d47fd"
+        },
+        {
+          "offset": 13540636,
+          "orig": "8d4dcce85c7a8aff83f80d766d"
+        },
+        {
+          "offset": 13553100,
+          "orig": "7426"
+        },
+        {
+          "offset": 13561804,
+          "orig": "7505"
+        },
+        {
+          "offset": 13583862,
+          "orig": "8b8348020000"
+        },
+        {
+          "offset": 13931422,
+          "fill": "cc",
+          "len": 34
+        },
+        {
+          "offset": 13979513,
+          "orig": "50e8f11d0900"
+        },
+        {
+          "offset": 14180569,
+          "orig": "7405"
+        },
+        {
+          "offset": 14185021,
+          "orig": "e88ee7b9ff"
+        },
+        {
+          "offset": 14190787,
+          "orig": "837f60000f8443020000"
+        },
+        {
+          "offset": 14335457,
+          "orig": "7313"
+        },
+        {
+          "offset": 14335471,
+          "orig": "5f5e5b5dc20400c787a4000000000000005f5e5b5dc20400cccccccccc"
+        },
+        {
+          "offset": 14372426,
+          "orig": "83f803740583f80275218b4e60"
+        },
+        {
+          "offset": 14385395,
+          "orig": "e898b6fcff"
+        },
+        {
+          "offset": 14463302,
+          "fill": "cc",
+          "len": 26
+        },
+        {
+          "offset": 14482191,
+          "orig": "e87c3cfbff"
+        },
+        {
+          "offset": 14520740,
+          "orig": "e8a722b5ff"
+        },
+        {
+          "offset": 14520749,
+          "orig": "e89e22b5ff"
+        },
+        {
+          "offset": 14520758,
+          "orig": "e89522b5ff"
+        },
+        {
+          "offset": 14520767,
+          "orig": "e88c22b5ff"
+        },
+        {
+          "offset": 14555319,
+          "orig": "e864d2b1ff"
+        },
+        {
+          "offset": 14555366,
+          "orig": "e835d2b1ff"
+        },
+        {
+          "offset": 14555414,
+          "orig": "e805d2b1ff"
+        },
+        {
+          "offset": 14555462,
+          "orig": "e8d5d1b1ff"
+        },
+        {
+          "offset": 14555510,
+          "orig": "e8a5d1b1ff"
+        },
+        {
+          "offset": 14555558,
+          "orig": "e875d1b1ff"
+        },
+        {
+          "offset": 14555606,
+          "orig": "e845d1b1ff"
+        },
+        {
+          "offset": 14555654,
+          "orig": "e815d1b1ff"
+        },
+        {
+          "offset": 14555702,
+          "orig": "e8e5d0b1ff"
+        },
+        {
+          "offset": 14555750,
+          "orig": "e8b5d0b1ff"
+        },
+        {
+          "offset": 14555801,
+          "orig": "e882d0b1ff"
+        },
+        {
+          "offset": 14555854,
+          "orig": "e84dd0b1ff"
+        },
+        {
+          "offset": 14555902,
+          "orig": "e81dd0b1ff"
+        },
+        {
+          "offset": 14555950,
+          "orig": "e8edcfb1ff"
+        },
+        {
+          "offset": 14555998,
+          "orig": "e8bdcfb1ff"
+        },
+        {
+          "offset": 14556049,
+          "orig": "e88acfb1ff"
+        },
+        {
+          "offset": 14556096,
+          "orig": "e85bcfb1ff"
+        },
+        {
+          "offset": 14556143,
+          "orig": "e82ccfb1ff"
+        },
+        {
+          "offset": 14556188,
+          "orig": "e8ffceb1ff"
+        },
+        {
+          "offset": 14556655,
+          "orig": "e82ccdb1ff"
+        },
+        {
+          "offset": 14556836,
+          "orig": "e877ccb1ff"
+        },
+        {
+          "offset": 14556949,
+          "orig": "e806ccb1ff"
+        },
+        {
+          "offset": 14556993,
+          "orig": "e8dacbb1ff"
+        },
+        {
+          "offset": 14557126,
+          "orig": "e855cbb1ff"
+        },
+        {
+          "offset": 14642337,
+          "orig": "c645fd0184c07504"
+        },
+        {
+          "offset": 14714334,
+          "orig": "51508bcbe859a8e4ff"
+        },
+        {
+          "offset": 14725480,
+          "orig": "0f84a4000000"
+        },
+        {
+          "offset": 14725550,
+          "orig": "741b"
+        },
+        {
+          "offset": 14739142,
+          "orig": "33c93b43600f45d9394f58744d85db7449"
+        },
+        {
+          "offset": 14742704,
+          "orig": "558bec83ec3c"
+        },
+        {
+          "offset": 15065505,
+          "fill": "cc",
+          "len": 31
+        },
+        {
+          "offset": 15114921,
+          "fill": "cc",
+          "len": 55
+        },
+        {
+          "offset": 16483287,
+          "fill": "cc",
+          "len": 41
+        },
+        {
+          "offset": 16998753,
+          "fill": "cc",
+          "len": 31
+        },
+        {
+          "offset": 17920942,
+          "fill": "cc",
+          "len": 34
+        },
+        {
+          "offset": 18145949,
+          "fill": "cc",
+          "len": 35
+        },
+        {
+          "offset": 18637789,
+          "fill": "cc",
+          "len": 35
+        },
+        {
+          "offset": 18735987,
+          "fill": "cc",
+          "len": 45
+        },
+        {
+          "offset": 18924497,
+          "fill": "cc",
+          "len": 31
+        },
+        {
+          "offset": 19030881,
+          "fill": "cc",
+          "len": 31
+        },
+        {
+          "offset": 19959872,
+          "fill": "00",
+          "len": 448
+        }
+      ]
+    }
+  ]
+}
