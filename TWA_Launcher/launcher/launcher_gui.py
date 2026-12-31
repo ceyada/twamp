@@ -68,6 +68,7 @@ from launcher.updater import (
     APP_VERSION,
     DEFAULT_GITHUB_REPO,
     check_github_release,
+    cleanup_old_update_artifacts,
     download_and_install_launcher_update,
 )
 
@@ -139,6 +140,7 @@ def http_json(url: str, method: str = "GET", payload: dict | None = None, header
 class TWALauncherApp:
     def __init__(self, root: tk.Tk):
         self.root = root
+        cleanup_old_update_artifacts()
         self.cfg = load_launcher_config()
         self.lang = normalize_lang(self.cfg.get("language", "ru"))
         self.game_lang = normalize_lang(self.cfg.get("game_language", "ru"))
@@ -1083,7 +1085,7 @@ class TWALauncherApp:
                         msg = self._t("upd_restarting")
                         self.upd_status_lbl.config(text=msg, fg=OK_GREEN)
                         self.status_bar.config(text=msg, fg=OK_GREEN)
-                        self.root.after(400, self._on_close)
+                        self.root.after(250, self._on_close)
                     else:
                         saved_path = outcome.split("saved:", 1)[-1]
                         msg = self._t("upd_saved_src", path=saved_path)

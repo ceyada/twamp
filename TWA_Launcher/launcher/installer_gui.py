@@ -45,6 +45,7 @@ from launcher.paths import (
     save_launcher_config,
     save_servers,
 )
+from launcher.updater import clean_relaunch_env
 
 BG_DARK = "#0c0f15"
 BG_PANEL = "#141923"
@@ -529,10 +530,11 @@ class InstallerApp:
     def _launch_launcher_and_exit(self):
         app_dir = get_app_dir()
         exe_cand = os.path.join(app_dir, "TWA_Launcher.exe")
+        env = clean_relaunch_env()
         if os.path.isfile(exe_cand):
-            subprocess.Popen([exe_cand], cwd=app_dir)
+            subprocess.Popen([exe_cand], cwd=app_dir, env=env)
         elif not is_frozen():
-            subprocess.Popen([sys.executable, os.path.join(app_dir, "launcher", "launcher_gui.py")], cwd=app_dir)
+            subprocess.Popen([sys.executable, os.path.join(app_dir, "launcher", "launcher_gui.py")], cwd=app_dir, env=env)
         self.root.destroy()
 
 

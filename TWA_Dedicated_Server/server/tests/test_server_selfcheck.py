@@ -1139,12 +1139,20 @@ async def main():
                 assert r.status == 200 and clm.get("result") == "ok" and len(clm.get("events") or []) >= 2
                 assert not any(m["key"] == "mission_pb_small" for m in (clm.get("missions") or []))
 
-            # 15e. Launcher 3-language i18n parity (`RU == EN == ES`) & Launcher updater semver check
+            # 15e. Launcher 3-language i18n parity (`RU == EN == ES`) & Launcher updater safety checks
             if os.path.isdir(launcher_root):
                 if launcher_root not in sys.path:
                     sys.path.insert(0, launcher_root)
                 from launcher.i18n import STRINGS as L_STRINGS, SUPPORTED_LANGS as L_LANGS
-                from launcher.updater import is_newer_version as l_is_newer, parse_semver as l_semver
+                from launcher.updater import (
+                    APP_VERSION as L_APP_VER,
+                    _build_ps_swap_script,
+                    clean_relaunch_env,
+                    cleanup_old_update_artifacts,
+                    is_newer_version as l_is_newer,
+                    parse_semver as l_semver,
+                )
+                from server.updater import SERVER_VERSION as S_VER
 
                 assert set(L_LANGS) == {"ru", "en", "es"}
                 ru_keys = set(L_STRINGS["ru"].keys())
@@ -1152,6 +1160,32 @@ async def main():
                 es_keys = set(L_STRINGS["es"].keys())
                 assert ru_keys == en_keys == es_keys, f"i18n key mismatch: ru-en={ru_keys-en_keys} ru-es={ru_keys-es_keys}"
                 assert l_semver("v1.8.0") == (1, 8, 0) and l_is_newer("v1.8.0", "1.7.0") is True and l_is_newer("v1.7.0", "1.7.0") is False
+                assert L_APP_VER == S_VER, f"Version mismatch: launcher={L_APP_VER} server={S_VER}"
+
+                # Verify PyInstaller env sanitization strips _PYI_*/_MEI*/TCL_LIBRARY/TK_LIBRARY
+                dirty_env = {
+                    "_PYI_ARCHIVE_FILE": "C:\\tmp\\a.exe",
+                    "_PYI_PARENT_PROCESS_LEVEL": "1",
+                    "_MEIPASS2": "C:\\tmp\\_MEI123",
+                    "TCL_LIBRARY": "C:\\tmp\\_MEI123\\tcl",
+                    "TK_LIBRARY": "C:\\tmp\\_MEI123\\tk",
+                    "SystemRoot": "C:\\Windows",
+                }
+                clean_env = clean_relaunch_env(dirty_env)
+                assert "SystemRoot" in clean_env
+                for bad_k in ("_PYI_ARCHIVE_FILE", "_PYI_PARENT_PROCESS_LEVEL", "_MEIPASS2", "TCL_LIBRARY", "TK_LIBRARY"):
+                    assert bad_k not in clean_env, f"Failed to strip {bad_k}"
+
+                # Verify PowerShell swap script quoting for Cyrillic + single-quote paths & artifact cleanup
+                ps_txt = _build_ps_swap_script(r"D:\Игры 'тест'\TWA.exe.new", r"D:\Игры 'тест'\TWA.exe", 111, 222)
+                assert "D:\\Игры ''тест''\\TWA.exe" in ps_txt and "$parentPid = 222" in ps_txt
+                with tempfile.TemporaryDirectory() as td_upd:
+                    fake_exe = os.path.join(td_upd, "TWA_Fake.exe")
+                    for suf in (".old", ".new", ".swap.bat"):
+                        with open(fake_exe + suf, "wb") as ff:
+                            ff.write(b"tmp")
+                    assert cleanup_old_update_artifacts(fake_exe) >= 3
+                    assert not os.path.exists(fake_exe + ".new") and not os.path.exists(fake_exe + ".swap.bat")
 
             print("[OK 15/15] GitHub Auto-Updater (Server + Launcher), Spanish Maps/Web Panels & 3-Language i18n Parity")
             print("\nALL 15 STANDALONE SERVER SELF-CHECKS PASSED!")

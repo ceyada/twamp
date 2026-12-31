@@ -1,5 +1,25 @@
 # Что нового / Changelog
 
+## v1.7.2 — Исправление автообновления и перезапуска `TWA_Launcher.exe` на Windows
+
+### Что нового (RU)
+- **Исправлено самообновление `TWA_Launcher.exe` из GitHub Releases (`launcher/updater.py`):**
+  - Устранён конфликт флагов Windows `CreateProcess` (`CREATE_NO_WINDOW | DETACHED_PROCESS`), из-за которого скрипт замены завершался с кодом `1` и не заменял `.exe` (оставляя `TWA_Launcher.exe.new` и `TWA_Launcher.exe.swap.bat` на диске).
+  - Учтена двухпроцессная архитектура PyInstaller `--onefile`: помощник обновления (`PowerShell` UTF-8 с BOM + `.bat` fallback в `%TEMP%`) теперь ждёт завершения **обоих** процессов (дочернего Python и родительского загрузчика PyInstaller), выполняет цикл до 50 попыток с безопасным NTFS-переименованием старого файла в `.old` и гарантированно заменяет `TWA_Launcher.exe` даже в папках с кириллицей, пробелами и спецсимволами.
+  - Добавлена очистка унаследованных переменных PyInstaller 6 (`_PYI_*`, `_MEI*`, `TCL_LIBRARY`, `TK_LIBRARY`, `PYTHONHOME`, `PYTHONPATH` и временного `_MEIPASS` из `PATH`) перед перезапуском лаунчера — и в автообновлении, и при запуске лаунчера из `TWA_Installer.exe`.
+  - Добавлен автоматический запрос прав администратора (**UAC `runas`**), если `TWA_Launcher.exe` установлен в защищённую папку вроде `C:\Program Files`, а также автоматическая уборка устаревших `.new`/`.old`/`.swap.bat` при запуске лаунчера и диагностический лог `%TEMP%\twa_launcher_update.log`.
+- **Проверки:** живой E2E-тест скомпилированного PyInstaller `--onefile` `.exe` в папке с кириллицей и кавычками (атомарная замена с 1-й попытки + видимый перезапуск окна `TWA_Launcher.exe`, `0` остаточных файлов) + **15/15** автотестов сервера.
+
+### What's New (EN)
+- **Fixed Windows `TWA_Launcher.exe` GitHub Auto-Updater self-swap & relaunch (`launcher/updater.py`):**
+  - Fixed invalid Win32 `CreateProcess` flag combination (`CREATE_NO_WINDOW | DETACHED_PROCESS`) that caused the swap helper to exit with code `1`, leaving `TWA_Launcher.exe.new` behind without replacing or relaunching the launcher.
+  - Properly handles PyInstaller `--onefile` two-process locking: the UTF-8-BOM PowerShell helper (with `.bat` fallback in `%TEMP%`) waits for both the child Python process and the PyInstaller parent bootloader to exit, retries up to 50 times with NTFS `.old` rename fallback, and supports Unicode/Cyrillic/quote folder paths cleanly.
+  - Strips inherited PyInstaller 6 runtime variables (`_PYI_*`, `_MEI*`, `TCL_LIBRARY`, `TK_LIBRARY`, `PYTHONHOME`, `PYTHONPATH`, and `_MEIPASS` from `PATH`) on relaunch in both `launcher/updater.py` and `launcher/installer_gui.py`.
+  - Automatically requests UAC elevation (`runas`) when installed in write-protected folders such as `C:\Program Files`, cleans stale `.new`/`.old`/`.swap.bat` artifacts on startup, and logs swap diagnostics to `%TEMP%\twa_launcher_update.log`.
+- **Verified live** end-to-end with a real compiled PyInstaller `--onefile` binary in a Cyrillic + quote path (swapped on attempt 1 + visible GUI relaunch confirmed) + **15/15** server self-checks PASS.
+
+---
+
 ## v1.7.1 — Фикс краша при сборе ежедневных заданий (`button_claim`) и стабильный перезапуск `twa_mod.lua` после боя
 
 ### Что нового (RU)
