@@ -1175,6 +1175,38 @@ static void apply_is_component_type_null_guard() {
     VirtualProtect(pSite, 16, oldProt, &dummy);
 }
 
+// ---------------------------------------------------------------------------
+// Runtime Fix for 32-bit Consecutive-Battles D3D `E_OUTOFMEMORY` Crash (`game.dll+0x11554C2`)
+// ---------------------------------------------------------------------------
+// After several consecutive battles in 32-bit Arena.exe (address space fragmentation near 3.6+ GB),
+// Direct3D texture creation (`0x1115A88A` / `0x1115A91B`) can return `E_OUTOFMEMORY` (0x8007000E).
+// In `game.dll+0x11554B0`:
+//   - `D3DERR_OUTOFVIDEOMEMORY` (0x8876017C) jumps to `0x111554D9`: sets `*out_oom = 1` and returns
+//     `false`, letting Warscape's texture streamer evict old textures and fall back cleanly.
+//   - `E_OUTOFMEMORY` (0x8007000E) at `+0x11554BD` (`3D 0E 00 07 80 74 10`) jumps to `0x111554D4`,
+//     which calls `0x102AEFA0` (`xor eax,eax; mov [eax],eax` — deliberate NULL-deref abort!).
+// Redirecting that single jump displacement (`0x10 -> 0x15`, `je 0x111554D9`) routes `E_OUTOFMEMORY`
+// through Warscape's own graceful OOM recovery path without modifying on-disk `game.dll`!
+static void apply_d3d_oom_recovery_guard() {
+    static std::atomic<bool> patched{false};
+    if (patched.exchange(true)) return;
+
+    HMODULE hGame = GetModuleHandleA("game.dll");
+    if (!hGame) return;
+
+    auto* base = reinterpret_cast<uint8_t*>(hGame);
+    uint8_t* pCheck = base + 0x11554BD;
+    const uint8_t expected[7] = {0x3D, 0x0E, 0x00, 0x07, 0x80, 0x74, 0x10};
+    if (memcmp(pCheck, expected, sizeof(expected)) != 0) return;
+
+    DWORD oldProt = 0;
+    if (!VirtualProtect(pCheck, 8, PAGE_EXECUTE_READWRITE, &oldProt)) return;
+    pCheck[6] = 0x15; // je 0x111554D9 (graceful OOM eviction/fallback instead of crash at 0x102AEFA0)
+    FlushInstructionCache(GetCurrentProcess(), pCheck, 8);
+    DWORD dummy = 0;
+    VirtualProtect(pCheck, 8, oldProt, &dummy);
+}
+
 static void load_twa_mod_plugin() {
     static std::atomic<bool> loaded{false};
     if (loaded.exchange(true)) return;
@@ -1210,6 +1242,7 @@ public:
         if (initialized_) return true;
         apply_classic_ai_null_guard();
         apply_is_component_type_null_guard();
+        apply_d3d_oom_recovery_guard();
         load_twa_mod_plugin();
         WSADATA wsa = {};
         if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) wsa_started_ = true;

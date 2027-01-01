@@ -252,6 +252,13 @@ class ArenaDatabase:
                 conn.execute("ALTER TABLE profiles ADD COLUMN preferred_map TEXT NOT NULL DEFAULT 'random'")
             if "preferred_maps_json" not in cols:
                 conn.execute("ALTER TABLE profiles ADD COLUMN preferred_maps_json TEXT NOT NULL DEFAULT '[]'")
+            if "mission_reroll_day" not in cols:
+                conn.execute("ALTER TABLE profiles ADD COLUMN mission_reroll_day INTEGER NOT NULL DEFAULT 0")
+            if "mission_rerolls_used" not in cols:
+                conn.execute("ALTER TABLE profiles ADD COLUMN mission_rerolls_used INTEGER NOT NULL DEFAULT 0")
+            dm_cols = {r["name"] for r in conn.execute("PRAGMA table_info(daily_missions)").fetchall()}
+            if "reward_package" not in dm_cols:
+                conn.execute("ALTER TABLE daily_missions ADD COLUMN reward_package TEXT NOT NULL DEFAULT ''")
             acc_cols = {r["name"] for r in conn.execute("PRAGMA table_info(accounts)").fetchall()}
             if "is_banned" not in acc_cols:
                 conn.execute("ALTER TABLE accounts ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0")
@@ -2460,7 +2467,14 @@ class ArenaDatabase:
         commander_key: str | None = None,
         kills: int = 0,
         score: int = 0,
+        damage: int = 0,
     ) -> dict[str, Any]:
+        from server.missions_catalog import (
+            MISSIONS_BY_KEY,
+            ROLE_TO_UNIT_TYPE,
+            mission_progress_delta,
+        )
+
         full_cfg = load_server_config()
         cfg = full_cfg.get("battle_rewards", {})
         vip = self.get_vip_info(user_id)
@@ -2484,6 +2498,9 @@ class ArenaDatabase:
                 )
             squad = self.get_commander_squad_summary(user_id, commander_key)
             cinfo = meta["commanders"].get(squad["commander_key"])
+            squad_faction: str | None = cinfo.get("faction") if cinfo else None
+            squad_tiers: set[int] = set()
+            squad_unit_types: set[str] = set()
             if cinfo:
                 crow = conn.execute(
                     "SELECT rec_id FROM profile_records WHERE user_id = ? AND item_id = ? AND parent_id = '0' LIMIT 1",
@@ -2497,6 +2514,13 @@ class ArenaDatabase:
             for ukey in set(squad["units"]):
                 uinfo = meta["units"].get(ukey)
                 if uinfo:
+                    if uinfo.get("tier") is not None:
+                        squad_tiers.add(int(uinfo["tier"]))
+                    if not squad_faction and uinfo.get("faction"):
+                        squad_faction = str(uinfo["faction"])
+                    ut = ROLE_TO_UNIT_TYPE.get(str(uinfo.get("role") or ""))
+                    if ut:
+                        squad_unit_types.add(ut)
                     urow = conn.execute(
                         "SELECT rec_id FROM profile_records WHERE user_id = ? AND item_id = ? AND parent_id = '0' LIMIT 1",
                         (user_id, str(uinfo["uid1"])),
@@ -2535,22 +2559,32 @@ class ArenaDatabase:
                     25 if won else -15,
                 ),
             )
-            # Advance daily missions
+            # Advance all matching active daily missions
             self._ensure_daily_missions_in_tx(conn, user_id)
-            conn.execute(
-                "UPDATE daily_missions SET progress = MIN(target, progress + 1) WHERE user_id = ? AND claimed = 0 AND mission_key IN ('mission_pb_small', 'mission_pb_medium')",
+            active_rows = conn.execute(
+                "SELECT mission_key, progress, target FROM daily_missions WHERE user_id = ? AND claimed = 0",
                 (user_id,),
-            )
-            if won:
-                conn.execute(
-                    "UPDATE daily_missions SET progress = MIN(target, progress + 1) WHERE user_id = ? AND claimed = 0 AND mission_key = 'mission_wb_small'",
-                    (user_id,),
+            ).fetchall()
+            for mrow in active_rows:
+                mdef = MISSIONS_BY_KEY.get(mrow["mission_key"])
+                if not mdef:
+                    continue
+                delta = mission_progress_delta(
+                    mdef,
+                    won=won,
+                    kills=kills,
+                    damage=damage,
+                    unit_xp_cents=uxp,
+                    free_xp_cents=fxp,
+                    squad_faction=squad_faction,
+                    squad_tiers=squad_tiers,
+                    squad_unit_types=squad_unit_types,
                 )
-            if kills > 0:
-                conn.execute(
-                    "UPDATE daily_missions SET progress = MIN(target, progress + ?) WHERE user_id = ? AND claimed = 0 AND mission_key = 'mission_kill_small'",
-                    (int(kills), user_id),
-                )
+                if delta > 0:
+                    conn.execute(
+                        "UPDATE daily_missions SET progress = MIN(target, progress + ?) WHERE user_id = ? AND mission_key = ? AND claimed = 0",
+                        (delta, user_id, mrow["mission_key"]),
+                    )
 
         return {
             "silver_cents": sil,
@@ -2562,75 +2596,108 @@ class ArenaDatabase:
         }
 
     # ------------------------------------------------------------------
-    # Daily Missions (`/v3/missions`, `/v3/check_missions`, `/v3/claim_mission_reward`)
+    # Daily Missions (`/v3/missions`, `/v3/check_missions`, `/v3/claim_mission_reward`, `/v3/reroll_mission`)
     # Exact binary schema verified at `0x10c74e80` (`MISSIONS_PARSER`), `0x10c75200`, `0x10c75500`!
     # ------------------------------------------------------------------
-    def _ensure_daily_missions_in_tx(self, conn: sqlite3.Connection, user_id: int):
-        today = int(time.time() // 86400)
+    def _get_player_owned_tiers_and_factions_in_tx(
+        self, conn: sqlite3.Connection, user_id: int
+    ) -> tuple[set[int], set[str]]:
+        meta = get_catalog_meta()
+        rec_items = {
+            str(r["item_id"])
+            for r in conn.execute(
+                "SELECT item_id FROM profile_records WHERE user_id = ? AND parent_id = '0' AND quantity > 0",
+                (user_id,),
+            ).fetchall()
+        }
+        owned_tiers: set[int] = set()
+        owned_factions: set[str] = set()
+        for cinfo in meta.get("commanders", {}).values():
+            if str(cinfo.get("uid")) in rec_items and cinfo.get("faction"):
+                owned_factions.add(str(cinfo["faction"]))
+        for uinfo in meta.get("units", {}).values():
+            if str(uinfo.get("uid1")) in rec_items:
+                if uinfo.get("tier") is not None:
+                    owned_tiers.add(int(uinfo["tier"]))
+                if uinfo.get("faction"):
+                    owned_factions.add(str(uinfo["faction"]))
+        return (owned_tiers or {1}), (owned_factions or {"rom_rome", "rom_athens", "rom_arverni"})
+
+    def _ensure_daily_missions_in_tx(
+        self, conn: sqlite3.Connection, user_id: int, day_override: int | None = None
+    ):
+        from server.missions_catalog import MISSIONS_BY_KEY, select_daily_missions
+
+        today = int(day_override) if day_override is not None else int(time.time() // 86400)
         rows = conn.execute(
-            "SELECT mission_key, reset_day FROM daily_missions WHERE user_id = ?",
+            "SELECT mission_key, reset_day, progress, claimed, reward_package FROM daily_missions WHERE user_id = ?",
             (user_id,),
         ).fetchall()
-        valid_keys = {"mission_pb_small", "mission_wb_small", "mission_kill_small", "mission_pb_medium"}
-        if rows and all(int(r["reset_day"]) == today and r["mission_key"] in valid_keys for r in rows):
+        legacy_set = {"mission_pb_small", "mission_wb_small", "mission_kill_small", "mission_pb_medium"}
+        is_untouched_legacy = (
+            bool(rows)
+            and {r["mission_key"] for r in rows} == legacy_set
+            and all((r["reward_package"] or "") == "" and int(r["progress"]) == 0 and int(r["claimed"]) == 0 for r in rows)
+        )
+        if (
+            rows
+            and not is_untouched_legacy
+            and all(int(r["reset_day"]) == today and r["mission_key"] in MISSIONS_BY_KEY for r in rows)
+        ):
             return
+
+        owned_tiers, owned_factions = self._get_player_owned_tiers_and_factions_in_tx(conn, user_id)
+        picked = select_daily_missions(user_id, today, owned_tiers=owned_tiers, owned_factions=owned_factions)
+
         conn.execute("DELETE FROM daily_missions WHERE user_id = ?", (user_id,))
-        defaults = [
-            (
-                "mission_pb_small",
-                "mission_pb_title",
-                "mission_pb_factAny_tier1-4_typeAny_desc",
-                1,
-                750000,
-                30000,
-            ),
-            (
-                "mission_wb_small",
-                "mission_wb_title",
-                "mission_wb_factAny_tier1-4_typeAny_desc",
-                1,
-                1200000,
-                50000,
-            ),
-            (
-                "mission_kill_small",
-                "mission_kill_title",
-                "mission_kill_factAny_tier1-4_typeAny_desc",
-                50,
-                1500000,
-                60000,
-            ),
-            (
-                "mission_pb_medium",
-                "mission_pb_title",
-                "mission_pb_factAny_tier1-4_typeAny_desc",
-                3,
-                2000000,
-                80000,
-            ),
-        ]
-        for mkey, title_loc, desc_loc, target, r_sil, r_fxp in defaults:
+        conn.execute(
+            "UPDATE profiles SET mission_reroll_day = ?, mission_rerolls_used = 0 WHERE user_id = ?",
+            (today, user_id),
+        )
+        for mdef in picked:
             conn.execute(
                 """
                 INSERT OR IGNORE INTO daily_missions
-                    (user_id, mission_key, title, description, progress, target, claimed, reward_silver, reward_fxp, reset_day)
-                VALUES (?, ?, ?, ?, 0, ?, 0, ?, ?, ?)
+                    (user_id, mission_key, title, description, progress, target, claimed, reward_silver, reward_fxp, reset_day, reward_package)
+                VALUES (?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?)
                 """,
-                (user_id, mkey, title_loc, desc_loc, target, r_sil, r_fxp, today),
+                (
+                    user_id,
+                    mdef.key,
+                    mdef.title_loc,
+                    mdef.desc_loc,
+                    mdef.target,
+                    mdef.reward_silver,
+                    mdef.reward_fxp,
+                    today,
+                    mdef.reward_package,
+                ),
             )
 
-    def get_missions_state(self, user_id: int) -> dict[str, Any]:
+    def get_missions_state(self, user_id: int, day_override: int | None = None) -> dict[str, Any]:
+        from server.missions_catalog import reward_package_for_key
+
         now = int(time.time())
-        day_start = (now // 86400) * 86400
+        today = int(day_override) if day_override is not None else (now // 86400)
+        day_start = today * 86400
         day_end = day_start + 86400
         vip = self.get_vip_info(user_id)
         max_slots = 4 if vip["active"] else 3
         with _DB_LOCK, self._connect() as conn:
-            self._ensure_daily_missions_in_tx(conn, user_id)
+            self._ensure_daily_missions_in_tx(conn, user_id, day_override=today)
             rows = conn.execute(
                 "SELECT * FROM daily_missions WHERE user_id = ? ORDER BY rowid ASC",
                 (user_id,),
             ).fetchall()
+            prow = conn.execute(
+                "SELECT mission_reroll_day, mission_rerolls_used FROM profiles WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            rerolls_used = (
+                int(prow["mission_rerolls_used"])
+                if prow and int(prow["mission_reroll_day"]) == today
+                else 0
+            )
             active = []
             global_data = []
             for r in rows:
@@ -2639,6 +2706,7 @@ class ArenaDatabase:
                 if len(active) >= max_slots:
                     break
                 mkey = r["mission_key"]
+                rpkg = reward_package_for_key(mkey, r["reward_package"] or "")
                 active.append(
                     {
                         "key": mkey,
@@ -2650,7 +2718,7 @@ class ArenaDatabase:
                     {
                         "key": mkey,
                         "metadata": {
-                            "reward_package": mkey,
+                            "reward_package": rpkg,
                         },
                         "locale_keys": {
                             "title": r["title"],
@@ -2667,7 +2735,7 @@ class ArenaDatabase:
             "events": [],
             "new_state": {
                 "mission_data": {
-                    "rerolls_used": 0,
+                    "rerolls_used": rerolls_used,
                     "num_queued": 0,
                 },
                 "active": active,
@@ -2759,11 +2827,68 @@ class ArenaDatabase:
         return state
 
     def reroll_or_cancel_mission(self, user_id: int, mission_key: str) -> dict[str, Any]:
+        from server.missions_catalog import pick_reroll_replacement
+
+        today = int(time.time() // 86400)
         with _DB_LOCK, self._connect() as conn:
-            conn.execute(
-                "UPDATE daily_missions SET progress = 0, claimed = 0 WHERE user_id = ? AND mission_key = ?",
-                (user_id, mission_key),
+            self._ensure_daily_missions_in_tx(conn, user_id, day_override=today)
+            prow = conn.execute(
+                "SELECT mission_reroll_day, mission_rerolls_used FROM profiles WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            rerolls_used = (
+                int(prow["mission_rerolls_used"])
+                if prow and int(prow["mission_reroll_day"]) == today
+                else 0
             )
+            target_row = conn.execute(
+                "SELECT mission_key FROM daily_missions WHERE user_id = ? AND mission_key = ? AND claimed = 0",
+                (user_id, mission_key),
+            ).fetchone()
+            if target_row and rerolls_used < 1:
+                current_keys = {
+                    r["mission_key"]
+                    for r in conn.execute(
+                        "SELECT mission_key FROM daily_missions WHERE user_id = ?",
+                        (user_id,),
+                    ).fetchall()
+                }
+                owned_tiers, owned_factions = self._get_player_owned_tiers_and_factions_in_tx(conn, user_id)
+                new_def = pick_reroll_replacement(
+                    user_id,
+                    today,
+                    old_key=mission_key,
+                    current_keys=current_keys,
+                    owned_tiers=owned_tiers,
+                    owned_factions=owned_factions,
+                    reroll_seq=rerolls_used + 1,
+                )
+                conn.execute(
+                    "DELETE FROM daily_missions WHERE user_id = ? AND mission_key = ?",
+                    (user_id, mission_key),
+                )
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO daily_missions
+                        (user_id, mission_key, title, description, progress, target, claimed, reward_silver, reward_fxp, reset_day, reward_package)
+                    VALUES (?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?)
+                    """,
+                    (
+                        user_id,
+                        new_def.key,
+                        new_def.title_loc,
+                        new_def.desc_loc,
+                        new_def.target,
+                        new_def.reward_silver,
+                        new_def.reward_fxp,
+                        today,
+                        new_def.reward_package,
+                    ),
+                )
+                conn.execute(
+                    "UPDATE profiles SET mission_reroll_day = ?, mission_rerolls_used = ? WHERE user_id = ?",
+                    (today, rerolls_used + 1, user_id),
+                )
         return self.get_missions_state(user_id)
 
     # ------------------------------------------------------------------

@@ -1,5 +1,38 @@
 # Что нового / Changelog
 
+## v1.7.5 — Защита от OOM-краша на экране спавна, рабочая таблица TAB в Классике, фикс 16-й карты и ротация ежедневных заданий
+
+### Что нового (RU)
+- **Исправлен краш на экране выбора точки спавна после нескольких боёв подряд (`online_platform_netease.cpp` / `online_platform_netease.Release.dll`):**
+  - Разобран дамп `0xC0000005` по адресу `game.dll+0x002AEFA2` (фрагментация 4 ГБ виртуальной памяти 32-битного `Arena.exe` после 4–5 карт подряд → `CreateTexture` возвращает `E_OUTOFMEMORY 0x8007000E`, и проверка `0x111554B0` принудительно вызывала фатальный `abort` вместо штатного освобождения текстур, как для `D3DERR_OUTOFVIDEOMEMORY`).
+  - Добавлена 1-байтовая runtime-защита `apply_d3d_oom_recovery_guard()` в открытой `online_platform_netease.Release.dll` (`game.dll+0x11554BD`: `74 10 -> 74 15`), перенаправляющая `E_OUTOFMEMORY` в штатный путь освобождения памяти Warscape без изменения `game.dll` на диске.
+- **Восстановлена таблица очков (`TAB`) в режиме «Классика» (`server/tools/generate_game_data.py` → `server/data/game_config.json`):**
+  - Добавлен полный аутентичный блок `game_client_config.battle_points_config["*"]` (все 17 категорий `battle_points_multipliers`, 23 типа отрядов `unit_type_reward_modifiers`, 14 `stat_buff_rewards`, `participation_points_brackets` и `misc_multipliers`), без которого движок умножал все очки на `0.0`.
+  - Каждый из 18 множителей откалиброван по дизассемблированным формулам `BattlePointsCalculator` и проверен вживую в 3D-бою «Классика» на Рубиконе (все 4 графы — Агрессия, Защита, Поддержка, Захват и `Σ` — считают реалистично на оригинальной шкале TWA).
+- **Исправлен плавающий баг неактивной 16-й карты (`Перевал Августа`) в фильтре карт (`client_patch/twa_mod.lua` v1.7.5):**
+  - Выявлена причина в движке Warscape: `m_root` пересортировывал дочерние виджеты по приоритету лениво только при следующем `CreateComponent`, из-за чего последний (16-й) чекбокс оставался на индексе `MROOT[04]` **за фоновой панелью** `twa_map_panel` (`MROOT[14]`), темнел и не нажимался до появления другого всплывающего окна.
+  - Все 16 чекбоксов и 3 кнопки управления теперь удочерены напрямую в `twa_map_panel` (`twa_map_panel:Adopt(...)`, приоритет `260`/`270` + `twa_zsort_sentinel`), а длинный тултип кнопки `КАРТЫ` скрывается при открытом подменю и больше не перекрывает верхние чекбоксы и кнопку `Готово`.
+- **Разнообразные ежедневные задания с ротацией и настоящей заменой (`server/missions_catalog.py`, `database.py`, `casa_handler.py`, `packages.json`):**
+  - Вместо 4 статичных заданий добавлен пул из **60 аутентичных заданий** (все локализации проверены на 100% по `EN`, `RU`, `ES`) по 4 слотам: Бои/Победы (`pb`/`wb`), Убийства/Урон (`kill`/`dmg`), Опыт отряда/Свободный опыт (`uxp`/`fxp`) и Фракционные испытания (Рим, Греция, Варвары, Карфаген, Китай, Персия, Гладиаторы), с учётом тиров и фракций игрока и гарантией неповторения вчерашнего набора.
+  - Заработала настоящая бесплатная замена задания (`/v3/reroll_mission` подбирает новое задание из пула и учитывает лимит `rerolls_used` в БД) + добавлен 5-й пакет награды `mission_reward_large` (`30 000` серебра + `1 200` свободного опыта) и корректный учёт прогресса после боя.
+- **Проверки:** живой сквозной тест в `Arena.exe` (ротация 4 заданий в ангаре, клик по 16-й карте `ffff -> 7fff -> ffff` даже поверх вкладки «Отряды», реальная откалиброванная таблица `TAB` по всем 20 игрокам в «Классике») + **15/15** автотестов сервера.
+
+### What's New (EN)
+- **Fixed consecutive-match spawn-screen OOM crash (`online_platform_netease.cpp` / `online_platform_netease.Release.dll`):**
+  - Analyzed minidump `0xC0000005` @ `game.dll+0x002AEFA2`: after 4–5 consecutive maps, 32-bit VA fragmentation caused D3D `CreateTexture` to return `E_OUTOFMEMORY (0x8007000E)`, hitting a forced fatal abort at `0x111554BD` instead of Warscape's graceful texture eviction path (`D3DERR_OUTOFVIDEOMEMORY`).
+  - Added 1-byte runtime guard `apply_d3d_oom_recovery_guard()` in open-source `online_platform_netease.Release.dll` (`game.dll+0x11554BD: 74 10 -> 74 15`), routing `E_OUTOFMEMORY` cleanly through Warscape's built-in recovery path without touching on-disk `game.dll`.
+- **Fixed Classic-mode in-battle TAB scoreboard showing all zeros (`server/tools/generate_game_data.py` → `server/data/game_config.json`):**
+  - Populated full `game_client_config.battle_points_config["*"]` (all 17 `battle_points_multipliers`, 23 `unit_type_reward_modifiers`, 14 `stat_buff_rewards`, `participation_points_brackets`, `misc_multipliers`), verified against `game.dll` disassembly (`0x105974c0..0x105991fc`) and live-calibrated in Classic 3D combat so Aggression, Defense, Support, Capture, and Total match authentic Total War: Arena scales.
+- **Fixed intermittent inactive 16th map checkbox (`Passage of Augustus`) in the map filter submenu (`client_patch/twa_mod.lua` v1.7.5):**
+  - Root-caused Warscape's lazy `m_root` child Z-sorting: the final (16th) created checkbox stayed at `MROOT[04]` behind `twa_map_panel` (`MROOT[14]`), appearing dimmed and unclickable until another popup triggered a re-sort.
+  - Adopted all 16 checkboxes and 3 action buttons directly as children of `twa_map_panel` (`prio 260/270` + `twa_zsort_sentinel`) and suppressed `twa_map_btn`'s tooltip while the submenu is open.
+- **Rotating Diverse Daily Missions Pool & Real Reroll (`server/missions_catalog.py`, `database.py`, `casa_handler.py`, `packages.json`):**
+  - Replaced the 4 static hardcoded daily missions with a 60-mission pool (100% verified across EN/RU/ES `.loc` packs) across 4 distinct slots (Battles/Wins, Kills/Damage, Unit/Free XP, Faction Challenges), tailored to player tiers/factions and guaranteed never to repeat yesterday's set.
+  - Implemented real `/v3/reroll_mission` swapping with persistent daily `rerolls_used` tracking, added `mission_reward_large` (`30,000` Silver + `1,200` Free XP), and wired full post-battle progress tracking across all objective types.
+- **Verified live** in `Arena.exe` (rotating missions, 16th map checkbox `ffff -> 7fff -> ffff` even over the Units tab, calibrated Classic TAB scoreboard across all 20 players) + **15/15** server self-checks PASS.
+
+---
+
 ## v1.7.4 — Авто-миграция клиентов с других лаунчеров (вкл. Ad-Arma) в 1 клик без конфликтов
 
 ### Что нового (RU)

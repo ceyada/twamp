@@ -1,4 +1,4 @@
--- Total War: Arena — Open Multiplayer In-Game Mode & Multi-Map Filter (`twa_mod.lua` v1.7.3)
+-- Total War: Arena — Open Multiplayer In-Game Mode & Multi-Map Filter (`twa_mod.lua` v1.7.5)
 -- Runs inside frontend_scripted.lua's Lua 5.1 environment via `twa_mod.dll`.
 -- Provides:
 --   1. Live Mode Checkboxes (`Territory` / `Classic`) next to PLAY
@@ -180,7 +180,11 @@ local function adopt_from(template, holder_name, child_name)
   return UIComponent(child)
 end
 
-local function find_or_create(name, template)
+local function find_or_create(name, template, parent_comp)
+  if parent_comp then
+    local ex_p = parent_comp:Find(name)
+    if ex_p then return ex_p end
+  end
   local existing = m_root and m_root:Find(name)
   if existing then return existing end
   return m_root:CreateComponent(name, template)
@@ -227,9 +231,12 @@ local function set_basic_btn_text(btn, cache_key, full_txt, locked)
   twa_btn_texts[cache_key] = full_txt
 end
 
-local function make_basic_btn(name, w, h, prio)
-  local raw = find_or_create(name, "ui/templates/basic_button")
+local function make_basic_btn(name, w, h, prio, parent_comp)
+  local raw = find_or_create(name, "ui/templates/basic_button", parent_comp)
   if not raw then error("no basic_button for " .. name) end
+  if parent_comp and not parent_comp:Find(name) then
+    pcall(function() parent_comp:Adopt(raw) end)
+  end
   local btn = UIComponent(raw)
   btn:PropagatePriority(prio or 100)
   btn:SetDockingPoint(0, 0)
@@ -303,6 +310,7 @@ local function set_box_checked(box, on, locked)
     pcall(function() box:SetState(target) end)
   end
   pcall(function() box:SetDisabled(locked) end)
+  pcall(function() box:SetInteractive(not locked) end)
 end
 
 -- Map Filter Toggle Button (`[ MAPS: All (16) v ]`)
@@ -336,15 +344,19 @@ end
 
 local function map_button()
   if not twa_map_btn then
-    twa_map_btn = make_basic_btn("twa_map_btn", 232, 30, 100)
+    twa_map_btn = make_basic_btn("twa_map_btn", 232, 30, 120)
     twa_log("twa map selector button created")
   end
   set_basic_btn_text(twa_map_btn, "map_btn", map_button_caption(), twa_boxes_locked)
-  twa_map_btn:SetTooltipText(tr(
-    "Открыть фильтр карт: выберите галочками все 16 карт или только любимые (вкл. Оазис, Чанбань, Везувий, Микале).\nСервер подбирает бои строго с учётом ваших галочек!",
-    "Open Map Filter: tick all 16 maps or any subset (incl. Oasis, Changban, Vesuvius, Mycale).\nServer matchmaking intersects players' chosen modes & maps!",
-    "Abrir filtro de mapas: marca los 16 mapas o tus favoritos (incl. Oasis, Changban, Vesubio, Mícala).\n¡El emparejamiento del servidor respeta tus mapas y modos elegidos!"
-  ))
+  if twa_map_panel_open then
+    twa_map_btn:SetTooltipText("")
+  else
+    twa_map_btn:SetTooltipText(tr(
+      "Открыть фильтр карт: выберите галочками все 16 карт или только любимые (вкл. Оазис, Чанбань, Везувий, Микале).\nСервер подбирает бои строго с учётом ваших галочек!",
+      "Open Map Filter: tick all 16 maps or any subset (incl. Oasis, Changban, Vesuvius, Mycale).\nServer matchmaking intersects players' chosen modes & maps!",
+      "Abrir filtro de mapas: marca los 16 mapas o tus favoritos (incl. Oasis, Changban, Vesubio, Mícala).\n¡El emparejamiento del servidor respeta tus mapas y modos elegidos!"
+    ))
+  end
   return twa_map_btn
 end
 
@@ -356,28 +368,35 @@ local function ensure_map_submenu()
     local bg = find_or_create("twa_map_panel", "ui/templates/background_for_dialogue_box")
     if not bg then error("no background_for_dialogue_box template") end
     twa_map_panel = UIComponent(bg)
-    twa_map_panel:PropagatePriority(140)
+    twa_map_panel:PropagatePriority(260)
     twa_map_panel:SetDockingPoint(0, 0)
     twa_map_panel:Resize(PANEL_W, PANEL_H)
     twa_map_panel:SetInteractive(true)
     twa_map_panel:SetVisible(false)
 
-    twa_btn_all = make_basic_btn("twa_btn_all", 118, 28, 150)
-    twa_btn_hidden = make_basic_btn("twa_btn_hidden", 142, 28, 150)
-    twa_btn_close = make_basic_btn("twa_btn_close", 122, 28, 150)
+    -- Adopt all submenu controls as direct children of `twa_map_panel` so the panel background
+    -- can NEVER draw over or steal clicks from any checkbox (especially #16 `passage_of_augustus`)!
+    twa_btn_all = make_basic_btn("twa_btn_all", 118, 28, 270, twa_map_panel)
+    twa_btn_hidden = make_basic_btn("twa_btn_hidden", 142, 28, 270, twa_map_panel)
+    twa_btn_close = make_basic_btn("twa_btn_close", 122, 28, 270, twa_map_panel)
     twa_btn_all:SetVisible(false)
     twa_btn_hidden:SetVisible(false)
     twa_btn_close:SetVisible(false)
 
     twa_map_chks = {}
     for _, entry in ipairs(CANONICAL_MAPS) do
-      local cb = find_or_create("twa_mchk_" .. entry.key, "ui/templates/checkbox")
+      local cname = "twa_mchk_" .. entry.key
+      local cb = find_or_create(cname, "ui/templates/checkbox", twa_map_panel)
       if not cb then error("no checkbox for map " .. entry.key) end
+      if not twa_map_panel:Find(cname) then
+        pcall(function() twa_map_panel:Adopt(cb) end)
+      end
       local c = UIComponent(cb)
-      c:PropagatePriority(150)
+      c:PropagatePriority(270)
       c:SetDockingPoint(0, 0)
       c:Resize(196, 34)
       c:SetInteractive(true)
+      c:SetDisabled(false)
       local lbl_raw = c:Find("label_tx")
       if lbl_raw then
         local lbl = UIComponent(lbl_raw)
@@ -387,7 +406,14 @@ local function ensure_map_submenu()
       c:SetVisible(false)
       twa_map_chks[entry.bit] = c
     end
-    twa_log("twa map filter submenu ready (16 checkboxes)")
+    -- Force Warscape `m_root` to immediately re-sort its child vector after setting `twa_map_panel` priority 260
+    local zsent = find_or_create("twa_zsort_sentinel", "ui/templates/checkbox")
+    if zsent then
+      local zs = UIComponent(zsent)
+      zs:SetVisible(false)
+      zs:SetInteractive(false)
+    end
+    twa_log("twa map filter submenu ready (16 checkboxes adopted into panel)")
   end
   -- Refresh localized texts
   local tot = popcount(twa_enabled_mask or ALL_MASK)
@@ -453,17 +479,26 @@ local function layout_map_submenu()
   end
   local py = 84
 
+  twa_map_panel:PropagatePriority(260)
   twa_map_panel:MoveTo(px, py)
+  twa_btn_all:PropagatePriority(270)
   twa_btn_all:MoveTo(px + 14, py + 14)
+  twa_btn_hidden:PropagatePriority(270)
   twa_btn_hidden:MoveTo(px + 140, py + 14)
+  twa_btn_close:PropagatePriority(270)
   twa_btn_close:MoveTo(px + 290, py + 14)
 
+  local en_mask = twa_enabled_mask or ALL_MASK
   for idx, entry in ipairs(CANONICAL_MAPS) do
     local c = twa_map_chks[entry.bit]
     if c then
       local col = (idx - 1) % 2
       local row = math.floor((idx - 1) / 2)
+      local allowed = has_bit(en_mask, entry.bit)
+      c:PropagatePriority(270)
       c:MoveTo(px + 14 + col * 202, py + 54 + row * 37)
+      c:SetInteractive(allowed and not twa_boxes_locked)
+      c:SetDisabled((not allowed) or twa_boxes_locked)
       c:SetVisible(true)
     end
   end
@@ -515,12 +550,20 @@ local function lock_controls()
   end
 end
 
-TWA_SEND_TICKS = 5
+TWA_SEND_TICKS = 6
+
+local function mark_user_edit()
+  local now_t = os and os.clock and os.clock() or 0
+  if now_t > 0 then
+    twa_user_edit_until = now_t + 3.0
+  end
+end
 
 local function send_current_prefs()
   if not twa_boxes then return end
   local wanted, n = prefs_json(function(mode) return ticked(twa_boxes[mode]) end, twa_selected_mask or ALL_MASK)
   if n == 0 then return end
+  mark_user_edit()
   twa_modes_sent, twa_modes_wait = wanted, TWA_SEND_TICKS
   twa_queue_modes(wanted)
 end
@@ -584,8 +627,11 @@ local function sync_prefs()
     twa_modes_sent, twa_modes_shown = nil, nil
   end
 
+  local now_t = os and os.clock and os.clock() or 0
+  local editing = (twa_user_edit_until or 0) > now_t and now_t > 0
+
   local wanted, n = prefs_json(function(mode) return ticked(boxes[mode]) end, twa_selected_mask or srv_mask)
-  if reply ~= twa_modes_shown or n == 0 then
+  if (not editing) and (reply ~= twa_modes_shown or n == 0) then
     twa_modes_shown = reply
     show_prefs(boxes, reply)
   elseif wanted ~= server then
@@ -724,7 +770,7 @@ local function tick()
   local text, tooltip = queue_text(body)
   if not text then return end
   local en_hex = body:match('"enabled_mask":"([0-9a-fA-F]+)"')
-  if en_hex then
+  if en_hex and #en_hex == 4 then
     twa_enabled_mask = parse_hex_mask(en_hex, ALL_MASK)
   end
   local l = label(text)
@@ -786,6 +832,7 @@ twa_map_panel_open = false
 twa_btn_down = {}
 twa_btn_last_fire = {}
 twa_btn_texts = {}
+twa_user_edit_until = 0
 
 -- Note: Button clicks are handled cleanly by our 100ms `poll_button_clicks()` loop without
 -- hooking `ComponentLClickUp` / `events.ComponentLClickUp`, avoiding any interference with
@@ -802,5 +849,5 @@ if Timers and Timers.register_repeating then
     Timers.register_repeating("twa_timer_tick", 1000)
     twa_timer = true
   end
-  twa_log("twa_mod.lua v1.7.3 loaded (RU/EN/ES, strict-typed post-battle safe), m_root " .. tostring(m_root))
+  twa_log("twa_mod.lua v1.7.5 loaded (RU/EN/ES, strict-typed post-battle safe, high-prio submenu), m_root " .. tostring(m_root))
 end

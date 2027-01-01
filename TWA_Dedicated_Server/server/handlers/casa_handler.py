@@ -107,7 +107,16 @@ async def handle_casa_event(request: web.Request, body: dict[str, Any] | None = 
     won = True
     victory_mean = "elimination"
     duration_sec = 300
+    kills = 0
+    damage = 0
+    score = 0
     raw_results_payload: Any = {}
+
+    def _safe_int(val: Any) -> int:
+        try:
+            return int(float(val))
+        except (TypeError, ValueError):
+            return 0
 
     for ev in events:
         if not isinstance(ev, dict):
@@ -122,12 +131,33 @@ async def handle_casa_event(request: web.Request, body: dict[str, Any] | None = 
                 elif "result" in raw_results_payload:
                     won = str(raw_results_payload["result"]).lower() in ("win", "victory", "1", "true")
                 victory_mean = str(raw_results_payload.get("victory_mean", victory_mean))
-                duration_sec = int(raw_results_payload.get("duration", duration_sec))
+                duration_sec = _safe_int(raw_results_payload.get("duration", duration_sec)) or duration_sec
+                kills = max(kills, _safe_int(raw_results_payload.get("kills") or raw_results_payload.get("kills_made") or 0))
+                damage = max(damage, _safe_int(raw_results_payload.get("damage") or raw_results_payload.get("damage_dealt") or 0))
+                score = max(score, _safe_int(raw_results_payload.get("score") or raw_results_payload.get("total_points") or 0))
+                # Also check per-player entry inside `players` list/dict if present
+                players_node = raw_results_payload.get("players")
+                p_iter = players_node.values() if isinstance(players_node, dict) else (players_node if isinstance(players_node, list) else [])
+                for pentry in p_iter:
+                    if not isinstance(pentry, dict):
+                        continue
+                    p_uid = str(pentry.get("user_id") or pentry.get("uid") or pentry.get("id") or "")
+                    if p_uid == uid_str:
+                        kills = max(kills, _safe_int(pentry.get("kills") or pentry.get("kills_made") or 0))
+                        damage = max(damage, _safe_int(pentry.get("damage") or pentry.get("damage_dealt") or 0))
+                        score = max(score, _safe_int(pentry.get("score") or pentry.get("total_points") or 0))
 
     if has_results and (bkey, uid_str) not in REWARDED_USER_BATTLES:
         REWARDED_USER_BATTLES.add((bkey, uid_str))
         squad = db.get_commander_squad_summary(uid)
-        rewards = db.award_battle_rewards(uid, won=won, commander_key=squad["commander_key"])
+        rewards = db.award_battle_rewards(
+            uid,
+            won=won,
+            commander_key=squad["commander_key"],
+            kills=kills,
+            score=score,
+            damage=damage,
+        )
         try:
             from server.plugin_manager import plugin_manager
             extra = plugin_manager.emit_battle_reward(

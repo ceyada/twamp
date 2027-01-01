@@ -89633,20 +89633,6 @@
   },
   "maps": [
     {
-      "key": "alpis_graia",
-      "mode": "annihilation",
-      "battle_type": "classic",
-      "max_team_size": 10,
-      "tile": "terrain/tiles/battle/battlefields/alpis_graia/"
-    },
-    {
-      "key": "alpis_graia_territory",
-      "mode": "territory",
-      "battle_type": "territory",
-      "max_team_size": 10,
-      "tile": "terrain/tiles/battle/battlefields/alpis_graia/"
-    },
-    {
       "key": "alps",
       "mode": "annihilation",
       "battle_type": "classic",
@@ -89692,6 +89678,13 @@
       "key": "changban",
       "mode": "annihilation",
       "battle_type": "classic",
+      "max_team_size": 10,
+      "tile": "terrain/tiles/battle/battlefields/changban/"
+    },
+    {
+      "key": "changban_territory",
+      "mode": "territory",
+      "battle_type": "territory",
       "max_team_size": 10,
       "tile": "terrain/tiles/battle/battlefields/changban/"
     },
@@ -89750,6 +89743,20 @@
       "battle_type": "territory",
       "max_team_size": 10,
       "tile": "terrain/tiles/battle/battlefields/marathon/"
+    },
+    {
+      "key": "mycale",
+      "mode": "annihilation",
+      "battle_type": "classic",
+      "max_team_size": 10,
+      "tile": "terrain/tiles/battle/battlefields/mycale/"
+    },
+    {
+      "key": "mycale_territory",
+      "mode": "territory",
+      "battle_type": "territory",
+      "max_team_size": 10,
+      "tile": "terrain/tiles/battle/battlefields/mycale/"
     },
     {
       "key": "oasis",
@@ -89834,6 +89841,20 @@
       "battle_type": "territory",
       "max_team_size": 10,
       "tile": "terrain/tiles/battle/battlefields/thermopylae/"
+    },
+    {
+      "key": "vesuvius",
+      "mode": "annihilation",
+      "battle_type": "classic",
+      "max_team_size": 10,
+      "tile": "terrain/tiles/battle/battlefields/vesuvius/"
+    },
+    {
+      "key": "vesuvius_territory",
+      "mode": "territory",
+      "battle_type": "territory",
+      "max_team_size": 10,
+      "tile": "terrain/tiles/battle/battlefields/vesuvius/"
     }
   ],
   "po_actions": {

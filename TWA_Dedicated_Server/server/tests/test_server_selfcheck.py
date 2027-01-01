@@ -1129,15 +1129,50 @@ async def main():
                 i18n_js = await r.text()
                 assert r.status == 200 and "EXACT_ES" in i18n_js and "Автообновление сервера с GitHub" in i18n_js
 
-            # 15d. Daily mission claim (`/v3/claim_mission_reward` with nested `request.mission_key`) awards Silver & Free XP
-            live_db.award_battle_rewards(10001, won=True, commander_key="rom_germanicus")
+            # 15d. Battle Points Config (`game_config.json`), Rotating Daily Missions, Reroll & Claim
+            async with http.get(f"{base}/game_config.json") as r:
+                gc_cfg = await r.json()
+                bpc = (gc_cfg.get("game_client_config") or {}).get("battle_points_config", {}).get("*", {})
+                assert r.status == 200 and len(bpc.get("battle_points_multipliers") or {}) == 17, f"Missing battle_points_multipliers: {list(bpc.keys())}"
+                assert len(bpc.get("unit_type_reward_modifiers") or {}) == 23, "Expected 23 unit_type_reward_modifiers"
+                assert len(bpc.get("stat_buff_rewards") or {}) == 14, "Expected 14 stat_buff_rewards"
+
+            # Verify consecutive days rotate missions (no identical day-to-day set)
+            day_a = live_db.get_missions_state(10001, day_override=20818)
+            keys_a = {m["key"] for m in day_a["missions"]}
+            day_b = live_db.get_missions_state(10001, day_override=20819)
+            keys_b = {m["key"] for m in day_b["missions"]}
+            assert keys_a and keys_b and keys_a.isdisjoint(keys_b), f"Daily missions did not rotate: {keys_a} vs {keys_b}"
+
+            # Reset to today, test real reroll (swaps mission to a brand-new key & increments rerolls_used)
+            today_state = live_db.get_missions_state(10001)
+            orig_keys = [m["key"] for m in today_state["missions"]]
+            reroll_target = orig_keys[0]
+            async with http.post(
+                f"{base}/v3/reroll_mission",
+                json={"headers": {"user_id": "10001", "key": tok1}, "request": {"mission_key": reroll_target}},
+            ) as r:
+                rr = await r.json()
+                new_keys = [m["key"] for m in (rr.get("missions") or [])]
+                assert r.status == 200 and rr.get("result") == "ok"
+                assert reroll_target not in new_keys and len(new_keys) == len(orig_keys), f"Reroll failed: {orig_keys} -> {new_keys}"
+                assert rr["new_state"]["mission_data"]["rerolls_used"] == 1
+
+            # Complete first active mission and claim (`/v3/claim_mission_reward` with nested `request.mission_key`)
+            claim_key = new_keys[0]
+            with live_db._connect() as conn:
+                conn.execute(
+                    "UPDATE daily_missions SET progress = target WHERE user_id = 10001 AND mission_key = ?",
+                    (claim_key,),
+                )
+            live_db.award_battle_rewards(10001, won=True, commander_key="rom_germanicus", kills=40, damage=20000)
             async with http.post(
                 f"{base}/v3/claim_mission_reward",
-                json={"headers": {"user_id": "10001", "key": tok1}, "request": {"mission_key": "mission_pb_small"}},
+                json={"headers": {"user_id": "10001", "key": tok1}, "request": {"mission_key": claim_key}},
             ) as r:
                 clm = await r.json()
                 assert r.status == 200 and clm.get("result") == "ok" and len(clm.get("events") or []) >= 2
-                assert not any(m["key"] == "mission_pb_small" for m in (clm.get("missions") or []))
+                assert not any(m["key"] == claim_key for m in (clm.get("missions") or []))
 
             # 15e. Launcher 3-language i18n parity (`RU == EN == ES`) & Launcher updater safety checks
             if os.path.isdir(launcher_root):

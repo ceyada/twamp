@@ -1979,6 +1979,7 @@ def generate_all_game_data():
         ("mission_wb_small", 1200000, 50000),     # 12,000 Silver + 500 Free XP
         ("mission_kill_small", 1500000, 60000),   # 15,000 Silver + 600 Free XP
         ("mission_pb_medium", 2000000, 80000),    # 20,000 Silver + 800 Free XP
+        ("mission_reward_large", 3000000, 120000), # 30,000 Silver + 1,200 Free XP
     ]
     for m_name, m_sil, m_fxp in mission_reward_pkgs:
         packages_list.append(
@@ -2198,9 +2199,81 @@ def generate_all_game_data():
         "purchase_options": purchase_options,
     }
 
+    # Authentic `battle_points_config` schema verified from `game.dll` (`0x10C4DC80`, `0x10C3CEE0`..`0x10C3E380`, `0x10A53A30`).
+    # Required for live Classic-mode TAB scoreboard scoring (Aggression, Defense, Support, Capture, Total);
+    # without `battle_points_multipliers` + `unit_type_reward_modifiers`, all Classic scores multiply by 0.0!
+    bp_unit_types = [
+        "archer", "archer_cavalry", "falx", "heavy_artillery", "javelin", "javelin_cavalry",
+        "light_artillery", "pike", "slinger", "spear", "spear_cavalry", "sword",
+        "sword_cavalry", "war_dog", "war_elephant", "dual_sword", "spear_glad",
+        "camelry", "sparabara", "crossbow", "repeating_crossbow", "glaive", "tigers",
+    ]
+    bp_stat_keys = [
+        "stat_melee_attack", "stat_melee_damage_base", "stat_melee_damage_ap",
+        "stat_melee_defence", "stat_armour", "stat_weapon_range",
+        "stat_missile_dispersion", "stat_reload_time_modifier",
+        "stat_missile_damage_base", "stat_missile_damage_ap",
+        "stat_missile_block_chance", "stat_charge_impact",
+        "stat_charge_bonus", "stat_charge_deflect",
+    ]
+    bp_default_profile = {
+        "participation_points_brackets": [
+            {"start_seconds": 0, "points_for_bracket": 5000},
+            {"start_seconds": 60, "points_for_bracket": 10000},
+            {"start_seconds": 180, "points_for_bracket": 15000},
+            {"start_seconds": 360, "points_for_bracket": 20000},
+        ],
+        "battle_points_multipliers": [
+            {"category": "hit_damage", "value": 60000.0},
+            {"category": "hit_kill", "value": 30000.0},
+            {"category": "hit_block_missile", "value": 500.0},
+            {"category": "hit_block_armour", "value": 450.0},
+            {"category": "hit_friendly", "value": -15000.0},
+            {"category": "hit_evade", "value": 300.0},
+            {"category": "spotting_discovery", "value": 5000.0},
+            {"category": "spotting_assisted_damage", "value": 25.0},
+            {"category": "capturing_capture", "value": 100000.0},
+            {"category": "capturing_counter", "value": 100000.0},
+            {"category": "capturing_completed", "value": 30000.0},
+            {"category": "capturing_territory", "value": 50000.0},
+            {"category": "contested_territory_ticks", "value": 500.0},
+            {"category": "morale_buff", "value": 300.0},
+            {"category": "morale_rout", "value": 15000.0},
+            {"category": "ability_buff", "value": 300.0},
+            {"category": "team", "value": 10000.0},
+        ],
+        "unit_type_reward_modifiers": [
+            {
+                "unit_type": ut,
+                "mult_received_damage": 1.0,
+                "mult_received_kill": 1.0,
+                "mult_dealt_damage": 1.0,
+                "mult_dealt_kill": 1.0,
+            }
+            for ut in bp_unit_types
+        ],
+        "stat_buff_rewards": [
+            {
+                "stat_key": sk,
+                "points_per_percent_buff": 0.02,
+                "points_per_percent_debuff": 0.02,
+            }
+            for sk in bp_stat_keys
+        ],
+        "misc_multipliers": {
+            "afk_reward_cap": 0.0,
+            "mult_higher_tier_modifier": 0.1,
+            "mult_lower_tier_modifier": -0.05,
+            "premium_team_bonus": 0.0,
+        },
+    }
+
     game_config_obj = {
         "game_client_config": {
             "afk_time_s": 600,
+            "battle_points_config": {
+                "*": bp_default_profile,
+            },
             "game_modes_display_config": [
                 {
                     "matchmaking_game_mode": "pvp",
